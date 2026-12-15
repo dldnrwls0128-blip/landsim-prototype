@@ -35,8 +35,12 @@ export function init3D(el) {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0xe7edf2);
   camera = new THREE.PerspectiveCamera(40, 1, 0.4, 2000);
+  renderer.domElement.style.touchAction = "none";
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
+  controls.rotateSpeed = 0.85;
+  controls.zoomSpeed = 1.05;
+  controls.enablePan = true;
   controls.maxPolarAngle = Math.PI * 0.49;
   hemi = new THREE.HemisphereLight(0xfffaf3, 0x8aa0b4, 1.15);
   scene.add(hemi);

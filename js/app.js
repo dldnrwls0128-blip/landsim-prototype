@@ -551,7 +551,7 @@ function view3d() {
     + '<label><input type="checkbox" id="rooms"' + (state.showRooms ? " checked" : "") + "> 가구</label>"
     + '<label>층만 <select id="isolate"><option value="0">전체</option>' + floors + "</select></label></div>"
     + '<div class="checks">' + disc("arch", "건축") + disc("mech", "기계") + disc("elec", "전기") + disc("fire", "소방") + disc("civil", "토목") + "</div>"
-    + '<div id="viewSlot"></div><p class="note">드래그로 돌리고, 휠로 확대합니다. 빨간 면은 최고높이입니다.</p>';
+    + '<div id="viewSlot"></div><p class="note">한 손가락으로 돌리고, 두 손가락으로 확대합니다. 컴퓨터에서는 드래그와 휠입니다. 빨간 면은 최고높이입니다.</p>';
 }
 
 function viewReport() {
@@ -766,3 +766,42 @@ init3D($("#view3d"));
 const vkey = $("#vkey");
 recompute();
 setTimeout(() => { const el = $("#vkey"); if (el) el.value = localStorage.getItem("vworldKey") || ""; }, 0);
+
+function appBase() {
+  let path = location.pathname;
+  if (path.endsWith("/index.html")) path = path.slice(0, -"index.html".length);
+  else if (!path.endsWith("/")) path += "/";
+  return new URL(path, location.origin);
+}
+let installEvent = null;
+const installBtn = $("#installBtn");
+const installGuide = $("#installGuide");
+const installNow = $("#installNow");
+if (installBtn && installGuide) {
+  installBtn.addEventListener("click", () => installGuide.showModal());
+  installNow.addEventListener("click", async () => {
+    if (!installEvent) return;
+    installEvent.prompt();
+    await installEvent.userChoice;
+    installEvent = null;
+    installNow.hidden = true;
+    installGuide.close();
+  });
+}
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installEvent = e;
+  const row = $("#installNativeRow");
+  if (row) row.hidden = false;
+});
+window.addEventListener("appinstalled", () => {
+  installEvent = null;
+  if (installBtn) installBtn.textContent = "설치됨";
+});
+if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) {
+  if (installBtn) installBtn.hidden = true;
+}
+if ("serviceWorker" in navigator) {
+  const swUrl = new URL("sw.js", appBase());
+  navigator.serviceWorker.register(swUrl).catch(() => {});
+}

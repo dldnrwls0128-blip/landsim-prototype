@@ -2,10 +2,17 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="theme-color" content="#1e3a5f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="토지사업성">
 <title>토지 사업성 시뮬레이터 (시범판)</title>
-<link rel="icon" href="data:,">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <link rel="stylesheet" href="./style.css">
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js","three/addons/":"./vendor/three/addons/"}}</script>
 </head>
@@ -15,8 +22,25 @@
     <strong>토지 사업성 시뮬레이터</strong>
     <span>시범판 · 지번에서 도면·3D·자금까지</span>
   </div>
-  <div class="stamp">사업검토용 계획안 (설계도서 아님)</div>
+  <div class="top-actions">
+    <button type="button" id="installBtn" class="install-btn">홈 화면에 설치</button>
+    <div class="stamp">사업검토용 계획안 (설계도서 아님)</div>
+  </div>
 </header>
+<dialog id="installGuide">
+  <form method="dialog">
+    <h2>홈 화면에 설치</h2>
+    <p>설치하면 주소창 없이 앱처럼 열리고, 한 번 받은 화면과 당산동 샘플은 인터넷이 없어도 다시 열립니다.</p>
+    <p id="installNativeRow" hidden><button type="button" id="installNow" class="btn primary">이 브라우저에서 설치</button></p>
+    <ol>
+      <li><b>안드로이드 Chrome</b>: 주소창의 설치 아이콘, 또는 메뉴의 ‘앱 설치’ / ‘홈 화면에 추가’.</li>
+      <li><b>아이폰·아이패드</b>: 공유 버튼 → ‘홈 화면에 추가’.</li>
+      <li><b>컴퓨터 Chrome</b>: 주소창 오른쪽의 설치 아이콘.</li>
+    </ol>
+    <p class="note">이 안내가 보이는 브라우저는 설치를 바로 띄우지 못하는 경우입니다. 위 방법으로 홈 화면에 넣으면 됩니다.</p>
+    <button type="submit" class="btn">닫기</button>
+  </form>
+</dialog>
 <section id="dash" class="dash" aria-live="polite"></section>
 <nav id="steps" class="steps" aria-label="진행 단계"></nav>
 <main id="panel"></main>

@@ -17,6 +17,12 @@ body { margin: 0; color: var(--ink); background: var(--paper); font: 14px/1.5 "M
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 .top { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 12px 18px; background: var(--navy); color: #fff; }
+.top-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.install-btn { border: 1px solid rgba(255,255,255,.45); background: transparent; color: #fff; border-radius: 999px; padding: 6px 10px; min-height: 36px; }
+#installGuide { border: 0; border-radius: 14px; padding: 0; max-width: 420px; width: calc(100% - 24px); }
+#installGuide form { padding: 16px; }
+#installGuide h2 { margin-top: 0; }
+#installGuide::backdrop { background: rgba(20, 32, 48, .45); }
 .brand { display: flex; flex-direction: column; gap: 2px; }
 .brand span { color: #c5d2e0; font-size: 12px; }
 .stamp { background: var(--stamp); color: #fff; border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 700; letter-spacing: -.01em; }
@@ -109,8 +115,29 @@ details summary { cursor: pointer; font-weight: 700; }
   .landbox input { font-size: 22px; }
   .cards, .grid2, .field { grid-template-columns: 1fr; }
   .kpi .v { font-size: 18px; }
-  .view3d.live { height: 62vh; }
-  .top { align-items: flex-start; }
+  .view3d.live { height: 58vh; touch-action: none; }
+  .top { flex-direction: column; align-items: stretch; padding-top: calc(10px + env(safe-area-inset-top)); }
+  .brand span { display: none; }
+  .top-actions { justify-content: flex-start; }
+  .install-btn { font-size: 13px; }
+  .stamp { font-size: 11px; }
+  body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+  .steps {
+    position: fixed; top: auto; bottom: 0; left: 0; right: 0;
+    display: grid; grid-template-columns: repeat(7, 1fr);
+    gap: 0; margin: 0; padding: 4px 2px calc(4px + env(safe-area-inset-bottom));
+    background: #fff; border-top: 1px solid var(--line);
+    box-shadow: 0 -4px 16px rgba(20, 32, 48, .06);
+    overflow: hidden; z-index: 20;
+  }
+  .steps button {
+    border: 0; background: transparent; border-radius: 8px;
+    padding: 4px 1px; min-height: 48px; font-size: 10px; line-height: 1.15;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  }
+  .steps button.on { background: #e8eef5; color: var(--navy); }
+  .steps button .n { font-weight: 800; font-size: 12px; }
+  .foot { padding-bottom: 8px; }
 }
 @media print {
   @page { size: A4 landscape; margin: 8mm; }
