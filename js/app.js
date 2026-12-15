@@ -1,185 +1,662 @@
-import { ZONES, ZONE_SOURCE, ALTERNATIVES, PARKING, SETBACK, SETBACK_STATUS, SUNLIGHT, FINANCE, HOTEL_SEED, LABEL, VERSION, USE_FAR_CAP } from "./config.js";
+import { ZONES, ZONE_SOURCE, ALTERNATIVES, PARKING, SETBACK, SETBACK_STATUS, SUNLIGHT, FINANCE, HOTEL_SEED, LABEL, VERSION, USE_FAR_CAP, LAW_REFS, COST_INDEX, DISCIPLINE_NOTE, MEP_PLAN, RATE_CARD_SEED, PF_DEFAULTS } from "./config.js";
 import { evaluate, allowedStatus } from "./engine.js";
-import { planPrimitives, toSVG, toDXF, allFloorsPrimitives } from "./drawing.js";
+import { toSVG, toDXF, sheetPrimitives, allFloorsPrimitives } from "./drawing.js";
 import { PRESETS, ACTUAL_HOTEL } from "./presets.js";
 import { init3D, render3D, snapshot } from "./view3d.js";
 import { lookupVworld } from "./lookup.js";
+import { splitCost, civilQuantities, indexFactor } from "./cost.js";
+import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel } from "./pf.js";
+import { configsFor, blendedAdr, weeklyAdr } from "./pf_adapt.js";
+import { toIFC } from "./ifc.js";
+import { buildZip } from "./zip.js";
 
 const $ = (s) => document.querySelector(s);
-const qs = new URLSearchParams(location.search);
-const eok = (v) => (v / 1e8).toLocaleString("ko-KR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "억";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const eok = (v) => (v / 1e8).toLocaleString("ko-KR", { maximumFractionDigits: 1 }) + "억";
+const eokM = (v) => (v / 100).toLocaleString("ko-KR", { maximumFractionDigits: 1 }) + "억";
 const n1 = (v) => (Math.round(v * 10) / 10).toLocaleString("ko-KR");
-const pct = (v) => (v == null ? "—" : (v * 100).toFixed(1) + "%");
-const STATUS = ["도면 확인", "공개자료 확인", "가정", "확인 필요"];
-const badge = (s) => '<span class="b b' + STATUS.indexOf(s) + '">' + s + "</span>";
+const pct = (v) => (v == null || Number.isNaN(v) ? "—" : (v * 100).toFixed(1) + "%");
+const badge = (s) => {
+  const cls = s === "도면 확인" || s === "공개자료 확인" || s === "출처" ? "ok" : s === "가정" || s === "추정" || s === "제안" ? "as" : "need";
+  return '<span class="badge ' + cls + '">' + esc(s) + "</span>";
+};
+const tip = (t) => '<span class="tip" tabindex="0">?<span class="tipbox">' + esc(t) + "</span></span>";
 
-let state = { preset: qs.get("preset") || "dangsan", fields: {}, econ: {}, selected: qs.get("alt") || "hotel", floor: +(qs.get("floor") || 2), cut: 0, results: [] };
-const FIELDS = [
-  ["address", "주소(지번)", "text"], ["area", "대지면적(㎡)", "number"], ["zone", "용도지역", "zone"], ["frontage", "전면 폭(m)", "number"],
-  ["roadWidth", "전면도로 폭(m)", "number"], ["heightLimit", "최고높이 제한(m, 0=없음)", "number"], ["northIsRear", "정북 인접대지가 뒤쪽", "bool"],
-  ["landPrice", "토지 매입가(원, 0=미입력)", "number"], ["officialPrice", "개별공시지가(원/㎡)", "number"],
+const STEPS = [
+  ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "수익·자금"], ["plan", "도면"], ["3d", "3D"], ["report", "보고서"],
 ];
+const HELP = {
+  address: "지번까지 적으면 어떤 땅인지 구분됩니다.",
+  area: "땅의 수평 면적입니다. 건폐율·용적률의 기준이 됩니다.",
+  zone: "도시계획으로 정해진 땅의 용도입니다. 건폐율·용적률이 여기서 나옵니다.",
+  frontage: "도로에 접한 변의 길이입니다. 땅 모양을 직사각형으로 볼 때 씁니다.",
+  roadWidth: "건물 앞 도로의 폭입니다. 비어 있거나 확인 전이면 확인 필요로 표시합니다.",
+  heightLimit: "이 땅에서 건물이 넘으면 안 되는 높이입니다. 0이면 높이 제한을 넣지 않습니다.",
+  northIsRear: "북쪽 이웃 땅이 건물 뒤쪽에 있으면 주거지역에서 일조 사선을 적용합니다.",
+  landPrice: "이 땅을 사는 돈입니다. 비어 있으면 수익률 대신 땅에 쓸 수 있는 최대 금액을 보여 줍니다.",
+  officialPrice: "국가가 매긴 땅값입니다. 사업비 계산에는 매입가를 씁니다.",
+};
+const FIELDS = [
+  ["address", "주소(지번)", "text"], ["area", "대지면적(㎡)", "number"], ["zone", "용도지역", "zone"], ["frontage", "도로에 접한 길이(m)", "number"],
+  ["roadWidth", "앞 도로 폭(m)", "number"], ["heightLimit", "최고높이(m, 0이면 없음)", "number"], ["northIsRear", "북쪽 땅이 건물 뒤쪽", "bool"],
+  ["landPrice", "토지 매입가(원)", "number"], ["officialPrice", "개별공시지가(원/㎡)", "number"],
+];
+const STATUS = ["도면 확인", "공개자료 확인", "가정", "확인 필요"];
+
+const qs = new URLSearchParams(location.search);
+const state = {
+  step: qs.get("tab") || "cmp",
+  preset: qs.get("preset") || "dangsan",
+  fields: {}, econ: {}, extra: "",
+  selected: qs.get("alt") || "hotel",
+  floor: +(qs.get("floor") || 2),
+  sheet: "plan",
+  results: [],
+  useExampleLand: true,
+  exampleLandMillion: PF_DEFAULTS.exampleLandMillion,
+  costIndex: COST_INDEX.value,
+  rate: {
+    winter: { ...RATE_CARD_SEED.winter },
+    spring: { ...RATE_CARD_SEED.winter },
+    summer: { ...RATE_CARD_SEED.winter },
+    fall: { ...RATE_CARD_SEED.winter },
+  },
+  hotelOcc: null,
+  salesRate: 0.8,
+  rentExtra: { officetel: 650000 },
+  fixedStay: 24,
+  fixedManaged: 18,
+  risk: { depth: MEP_PLAN.basementDepth, adjacent: "", delay: 0 },
+  excavPrice: 0,
+  shorePrice: 0,
+  civilApply: false,
+  layers: { mep: true, civil: true },
+  disciplines: { arch: true, mech: true, elec: true, fire: true, civil: true },
+  explode: 0,
+  section: 1,
+  sun: true,
+  sunHour: 15,
+  showRooms: false,
+  isolate: 0,
+  pf: null,
+  sens: null,
+  pfAlt: null,
+  strategy: null,
+};
+
 function loadPreset(id) {
-  const p = PRESETS[id]; state.preset = id; state.fields = {};
+  const p = PRESETS[id] || PRESETS.dangsan;
+  state.preset = id;
+  state.fields = {};
   for (const [k] of FIELDS) state.fields[k] = { ...p[k] };
-  state.extra = p.extra; state.econ = {};
+  state.extra = p.extra || "";
+  state.useExampleLand = id === "dangsan" && !(p.landPrice.v > 0);
 }
+function factor() { return indexFactor(state.costIndex); }
 function siteObj() {
-  const f = state.fields; const v = (k) => f[k].v;
-  return { address: v("address"), area: +v("area"), zone: v("zone"), frontage: +v("frontage"), roadWidth: +v("roadWidth"), heightLimit: +v("heightLimit"), northIsRear: !!v("northIsRear"), landPrice: +v("landPrice"), econ: state.econ };
+  const f = state.fields;
+  const v = (k) => f[k].v;
+  const econ = {};
+  for (const a of ALTERNATIVES) econ[a.id + "_cost"] = (state.econ[a.id + "_cost"] || a.costPerGfa) * factor();
+  for (const [k, val] of Object.entries(state.econ)) if (!k.endsWith("_cost")) econ[k] = val;
+  if (state.hotelOcc != null) econ.hotel_occ = state.hotelOcc;
+  const adr = Math.round(blendedAdr(state.rate));
+  econ.hotel_adr = adr;
+  return {
+    address: v("address"), area: +v("area"), zone: v("zone"), frontage: +v("frontage"), roadWidth: +v("roadWidth"),
+    heightLimit: +v("heightLimit"), northIsRear: !!v("northIsRear"), landPrice: +v("landPrice"), econ,
+  };
+}
+function cur() { return state.results.find((r) => r.alt.id === state.selected) || state.results[0]; }
+function landMillion() {
+  const won = +state.fields.landPrice.v;
+  if (won > 0) return won / 1e6;
+  if (state.useExampleLand) return +state.exampleLandMillion || 0;
+  return 0;
+}
+function landIsExample() { return !(+state.fields.landPrice.v > 0) && state.useExampleLand; }
+function engineBest() {
+  const land = +state.fields.landPrice.v > 0;
+  const ok = state.results.filter((r) => !r.error && r.allowed !== "불가");
+  ok.sort((a, b) => (land ? b.profit - a.profit : b.residual - a.residual));
+  return ok[0];
+}
+function pfUi() {
+  const q = cur() ? civilDelta(cur()) : null;
+  return {
+    landMillion: landMillion(),
+    delayMonths: state.risk.delay | 0,
+    adrWon: blendedAdr(state.rate),
+    hotelOcc: state.hotelOcc,
+    fixedStay: state.fixedStay,
+    fixedManaged: state.fixedManaged,
+    civilExtra: state.civilApply && q && q.qtyCost > 0 ? (q.qtyCost - q.share) / 1e6 : 0,
+  };
+}
+function civilDelta(result) {
+  const q = civilQuantities(result, siteObj(), +state.risk.depth || 0, MEP_PLAN.excavMargin);
+  if (!q) return { q: null, qtyCost: 0, share: 0 };
+  const share = splitCost(result).rows.find((r) => r.id === "civil").amount;
+  const qtyCost = q.excavM3 * (+state.excavPrice || 0) + q.shoringM2 * (+state.shorePrice || 0);
+  return { q, share, qtyCost };
 }
 
-function renderInputs() {
+let pfToken = 0;
+function schedulePf() {
+  const token = ++pfToken;
+  const land = landMillion();
+  if (!(land > 0)) { state.pf = null; paintDash(); return; }
+  setTimeout(() => {
+    if (token !== pfToken) return;
+    const site = siteObj();
+    const uiBase = pfUi();
+    const rows = [];
+    for (const result of state.results) {
+      if (result.error) continue;
+      const list = configsFor(site, result, { ...uiBase, rentWon: state.rentExtra[result.alt.id] || 0 });
+      for (const st of list) {
+        if (st.cfg && state.salesRate) st.cfg.sales.sales_rate = +state.salesRate;
+        if (!st.eligible) { rows.push({ ...st, skip: true }); continue; }
+        try {
+          const res = solve(st.cfg);
+          const m = metrics(st.cfg, res);
+          rows.push({ altId: st.altId, altName: st.altName, sid: st.sid, label: st.label, eligible: true, terminal: st.terminal, eligibleNote: st.eligibleNote, m, sc: res.sc });
+        } catch (err) {
+          rows.push({ altId: st.altId, altName: st.altName, sid: st.sid, label: st.label, eligible: false, eligibleNote: err.message, skip: true });
+        }
+      }
+    }
+    const eligible = rows.filter((r) => r.m);
+    const byProfit = eligible.slice().sort((a, b) => b.m.profit - a.m.profit);
+    const feasible = byProfit.filter((r) => r.m.equityGap <= 0.5 && r.m.debtEnd <= 0.5);
+    state.pf = { rows, best: byProfit[0] || null, stable: feasible[0] || null, land, example: landIsExample() };
+    if (!state.pfAlt && state.pf.best) { state.pfAlt = state.pf.best.altId; state.strategy = state.pf.best.sid; }
+    paintDash();
+    if (state.step === "money" || state.step === "cmp" || state.step === "report") paintPanel();
+  }, 40);
+}
+
+function viewOpts(keep) {
+  return {
+    keepCamera: keep, explode: +state.explode, section: +state.section, sun: state.sun, sunHour: +state.sunHour,
+    showRooms: state.showRooms, isolate: +state.isolate || 0, disciplines: state.disciplines,
+    basementDepth: +state.risk.depth || 0,
+  };
+}
+function show3d(keep) {
+  const host = $("#view3d");
+  if (state.step === "3d") { host.classList.add("live"); host.classList.remove("parked"); const slot = $("#viewSlot"); if (slot && host.parentElement !== slot) slot.appendChild(host); }
+  else { host.classList.add("parked"); host.classList.remove("live"); if (host.parentElement !== document.body) document.body.appendChild(host); }
+  render3D(cur(), siteObj(), viewOpts(keep));
+}
+
+function paint() {
+  paintDash(); paintSteps(); paintFoot();
+  if (state.step === "report") show3d(false);
+  paintPanel();
+  if (state.step === "3d") { show3d(!!state.camLock); state.camLock = true; }
+}
+function paintFoot() { $(".foot").textContent = VERSION + " · " + LABEL + " · 공사비·분양가·임대료·금리·설비 배치는 근거가 적힌 것만 출처이고 나머지는 가정입니다."; }
+
+function paintDash() {
+  const bestE = engineBest();
+  const pf = state.pf && state.pf.best;
+  const rec = pf ? state.results.find((r) => r.alt.id === pf.altId) : bestE;
+  const landKnown = +state.fields.landPrice.v > 0;
+  const profit = pf ? eokM(pf.m.profit) : bestE ? (landKnown ? eok(bestE.profit) : eok(bestE.residual)) : "—";
+  const profitLabel = pf ? "예상 이익(자기자본, 세전)" : landKnown ? "예상 이익" : "잔여 토지가치";
+  const irr = pf ? pct(pf.m.irr) : landKnown && bestE ? pct(bestE.irr) : "—";
+  const irrNote = pf ? (state.pf.example ? "예시 토지가 · 세전" : "입력한 매입가 · 세전") : landKnown ? "단순 연 현금흐름" : "매입가가 없으면 계산하지 않음";
+  const name = pf ? pf.altName + " · " + pf.label : bestE ? bestE.alt.name : "—";
+  const gapNote = pf && pf.m.equityGap > 0.5 ? "추가출자 " + eokM(pf.m.equityGap) : "";
+  const stable = state.pf && state.pf.stable && state.pf.best && (state.pf.stable.sid !== state.pf.best.sid || state.pf.stable.altId !== state.pf.best.altId)
+    ? "갚는 안: " + state.pf.stable.altName + " · " + state.pf.stable.label : "";
+  const sub = pf ? [gapNote, stable].filter(Boolean).join(" · ") || "이익이 가장 큰 출구" : "매입가가 없을 때는 잔여 토지가치가 큰 안";
+  $("#dash").innerHTML = [
+    kpi("추천안", name, sub, true),
+    kpi(profitLabel + " " + (pf && state.pf.example ? badge("가정") : ""), profit, pf ? "백만원 모델을 억으로 환산" : landKnown ? "토지비 포함" : "목표이익률 10% 가정"),
+    kpi("IRR " + (pf && state.pf.example ? badge("가정") : badge(landKnown ? "가정" : "확인 필요")), irr, irrNote),
+    kpi("연면적", rec ? n1(rec.gfaTotal) + "㎡" : "—", rec ? "용적률 " + n1(rec.farUsed) + "%" : ""),
+    kpi(rec && rec.alt.use === "숙박" ? "객실 수" : "세대·객실", rec ? rec.unitCount + (rec.alt.use === "숙박" ? "실" : "세대") : "—", rec ? rec.floorsAbove + "개 층 / " + n1(rec.height) + "m" : ""),
+  ].join("");
+}
+function kpi(k, v, s, rec) { return '<article class="kpi' + (rec ? " rec" : "") + '"><div class="k">' + k + "</div><div class=\"v\">" + v + '</div><div class="s">' + s + "</div></article>"; }
+
+function paintSteps() {
+  $("#steps").innerHTML = STEPS.map(([id, name], i) => '<button type="button" class="' + (state.step === id ? "on" : "") + '" data-act="step" data-step="' + id + '"><span class="n">' + (i + 1) + "</span> " + name + "</button>").join("");
+}
+
+function paintPanel() {
+  const fn = { site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, "3d": view3d, report: viewReport }[state.step];
+  $("#panel").innerHTML = fn();
+  if (state.step === "plan") $("#sheet").innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), state.sheet, { floorIndex: state.floor - 1, basementDepth: +state.risk.depth || 0 })));
+}
+
+function filterSheet(P) {
+  const off = new Set();
+  if (!state.layers.mep) ["ELEC", "GEN", "MECH", "FIRE", "WATER", "ODU", "SHAFT"].forEach((x) => off.add(x));
+  if (!state.layers.civil) ["EXCAV", "STORM", "SEWER", "RAMP"].forEach((x) => off.add(x));
+  const keep = (layer) => !off.has(layer);
+  return {
+    rects: P.rects.filter((r) => keep(r.layer)), lines: P.lines.filter((r) => keep(r.layer)),
+    arcs: (P.arcs || []).filter((r) => keep(r.layer)), circles: (P.circles || []).filter((r) => keep(r.layer)),
+    texts: P.texts.filter((r) => keep(r.layer)), dims: P.dims,
+  };
+}
+
+function viewSite() {
   const rows = FIELDS.map(([k, label, type]) => {
-    const f = state.fields[k]; let input;
-    if (type === "zone") input = '<select data-k="' + k + '">' + Object.keys(ZONES).map((z) => "<option" + (z === f.v ? " selected" : "") + ">" + z + "</option>").join("") + "</select>";
+    const f = state.fields[k];
+    let input;
+    if (type === "zone") input = '<select data-k="' + k + '">' + Object.keys(ZONES).map((z) => '<option' + (z === f.v ? " selected" : "") + ">" + esc(z) + "</option>").join("") + "</select>";
     else if (type === "bool") input = '<input type="checkbox" data-k="' + k + '"' + (f.v ? " checked" : "") + ">";
-    else input = '<input type="' + type + '" step="any" data-k="' + k + '" value="' + (f.v ?? "") + '">';
-    const st = '<select class="st" data-s="' + k + '">' + STATUS.map((s) => "<option" + (s === f.s ? " selected" : "") + ">" + s + "</option>").join("") + "</select>";
-    return "<tr><th>" + label + "</th><td>" + input + "</td><td>" + st + " " + badge(f.s) + '</td><td class="src">' + (f.src || "") + "</td></tr>";
+    else input = '<input type="' + type + '" step="any" data-k="' + k + '" value="' + esc(f.v ?? "") + '">';
+    const st = '<select data-s="' + k + '">' + STATUS.map((s) => '<option' + (s === f.s ? " selected" : "") + ">" + esc(s) + "</option>").join("") + "</select>";
+    return '<div class="field"><div class="lab">' + esc(label) + " " + tip(HELP[k] || "") + '</div><div>' + input + '</div><div>' + st + " " + badge(f.s) + '</div><div class="src">' + esc(f.src || "") + "</div></div>";
   }).join("");
-  $("#inputs").innerHTML = "<table class='t'><tr><th>항목</th><th>값</th><th>상태</th><th>근거</th></tr>" + rows + "</table>" + (state.extra ? '<p class="warn">⚠ ' + state.extra + "</p>" : "");
-  const pland = state.fields.landPrice.v > 0 ? "" : '<p class="warn">토지 매입가가 미입력이라 IRR은 계산하지 않고, <b>잔여 토지가치</b>(이 땅에 쓸 수 있는 최대 금액, 목표이익률 10% 가정)로 비교합니다.</p>';
-  $("#landnote").innerHTML = pland;
-  document.querySelectorAll("#inputs [data-k]").forEach((el) => el.addEventListener("change", (e) => {
-    const k = e.target.dataset.k; state.fields[k].v = e.target.type === "checkbox" ? e.target.checked : e.target.type === "number" ? +e.target.value : e.target.value;
-    if (state.fields[k].s.endsWith("확인") && !["도면 확인", "공개자료 확인"].includes("")) state.fields[k].s = "확인 필요";
-    state.fields[k].src = "사용자 수정값"; update();
-  }));
-  document.querySelectorAll("#inputs [data-s]").forEach((el) => el.addEventListener("change", (e) => { state.fields[e.target.dataset.s].s = e.target.value; update(); }));
-}
-
-function renderEcon() {
-  const rows = ALTERNATIVES.map((a) => {
-    const r = a.revenue; const e = state.econ;
-    const cost = '<input type="number" data-e="' + a.id + '_cost" value="' + (e[a.id + "_cost"] || a.costPerGfa) + '">';
+  const econ = ALTERNATIVES.map((a) => {
+    const r = a.revenue;
+    const cost = '<input type="number" data-e="' + a.id + '_cost" value="' + (state.econ[a.id + "_cost"] || a.costPerGfa) + '">';
     let rv = "";
-    if (r.mode === "sale") rv = '분양가(원/전용㎡) <input type="number" data-e="' + a.id + '_price" value="' + (e[a.id + "_price"] || r.pricePerNet) + '">';
-    if (r.mode === "rent") rv = '월세(원/세대) <input type="number" data-e="' + a.id + '_rent" value="' + (e[a.id + "_rent"] || r.rentPerUnitMonth) + '">';
-    if (r.mode === "stay") rv = 'ADR(원) <input type="number" data-e="hotel_adr" value="' + (e.hotel_adr || r.adr) + '"> 점유율 <input type="number" step="0.01" data-e="hotel_occ" value="' + (e.hotel_occ || r.occ) + '">';
-    return "<tr><th>" + a.name + "</th><td>" + cost + "</td><td>" + rv + "</td><td>" + badge("가정") + "</td></tr>";
+    if (r.mode === "sale") rv = '분양가(원/전용㎡) <input type="number" data-e="' + a.id + '_price" value="' + (state.econ[a.id + "_price"] || r.pricePerNet) + '">';
+    if (r.mode === "rent") rv = '월세(원/세대) <input type="number" data-e="' + a.id + "_rent" + '" value="' + (state.econ[a.id + "_rent"] || r.rentPerUnitMonth) + '">';
+    if (r.mode === "stay") rv = "ADR은 수익·자금 단계의 추천가 프로그램에서 바꿉니다. 기본 " + HOTEL_SEED.adr.toLocaleString("ko-KR") + "원";
+    return "<tr><th>" + esc(a.name) + "</th><td>" + cost + "</td><td>" + rv + "</td><td>" + badge("가정") + "</td></tr>";
   }).join("");
-  $("#econ").innerHTML = "<table class='t'><tr><th>대안</th><th>공사비(원/㎡, 연면적)</th><th>매출 단가</th><th></th></tr>" + rows + "</table><p class='small'>숙박 ADR 기본값 127,000원: " + HOTEL_SEED.source + ". 분양가·월세는 실거래 API 연결 전 <b>가정</b>이며 반드시 확인하세요. 설계·감리 " + FINANCE.designFee * 100 + "%, 인허가 " + FINANCE.permitEtc * 100 + "%, 예비비 " + FINANCE.contingency * 100 + "%, 취득세 " + FINANCE.acqTax * 100 + "%, 대출 " + FINANCE.loanLtc * 100 + "%·금리 " + FINANCE.interest * 100 + "%, 공사기간 " + FINANCE.buildYears + "년, 운영형 보유 " + FINANCE.holdYears + "년 (모두 가정).</p>";
-  document.querySelectorAll("#econ [data-e]").forEach((el) => el.addEventListener("change", (e) => { state.econ[e.target.dataset.e] = +e.target.value; update(false); }));
+  return '<h2>어떤 땅인지</h2><p class="lead">샘플은 당산동2가 11-5입니다. 숫자를 고치면 위 요약이 다시 계산되고, 확인된 값을 고치면 확인 필요로 바뀝니다.</p>'
+    + '<div class="row"><label>샘플 <select id="presetSel">' + Object.entries(PRESETS).map(([k, p]) => '<option value="' + k + '"' + (k === state.preset ? " selected" : "") + ">" + esc(p.label) + "</option>").join("") + "</select></label></div>"
+    + (state.extra ? '<p class="warn">' + esc(state.extra) + "</p>" : "")
+    + '<div class="fields">' + rows + "</div>"
+    + '<p class="warn">매입가가 0이면 단순 비교는 잔여 토지가치로 합니다. 수익·자금의 월별 모델은 예시 토지가(80억, 가정)로 따로 돌릴 수 있습니다.</p>'
+    + '<details class="noprint"><summary>자동 조회와 단가</summary>'
+    + '<div class="row">브이월드 키 <input id="vkey" size="28" placeholder="본인 키"> 도메인 <input id="vdomain" size="18" placeholder="등록 도메인"> <button class="btn" id="lookupBtn" type="button">지번 조회</button> <span id="lookupMsg" class="note">키가 없으면 수동 입력입니다. 키는 이 브라우저에만 저장됩니다.</span></div>'
+    + '<h3>공사비·매출 단가 ' + badge("가정") + "</h3><table class='t'><tr><th>대안</th><th>공사비(원/㎡)</th><th>매출</th><th></th></tr>" + econ + "</table>"
+    + "<p class='note'>지수 배율 " + factor().toFixed(3) + "을 공사비에 곱합니다. 기준 지수 " + COST_INDEX.value + "와 같으면 배율은 1입니다. " + esc(COST_INDEX.source) + "</p>"
+    + '<div class="row">적용 지수 <input id="cidx" type="number" step="0.01" value="' + state.costIndex + '" style="width:120px"> ' + badge("출처") + "</div></details>";
 }
 
-function renderRules(site) {
-  const z = ZONES[site.zone]; if (!z) return;
+function viewRules() {
+  const site = siteObj();
+  const z = ZONES[site.zone];
+  if (!z) return "<p>용도지역을 고르세요.</p>";
   const cap = USE_FAR_CAP[site.zone];
-  let h = "<table class='t'><tr><th>용도지역</th><td>" + site.zone + " " + badge(state.fields.zone.s) + "</td></tr>";
-  h += "<tr><th>건폐율 / 용적률</th><td>" + z.bcr + "% / " + z.far + "% <span class='small'>(" + ZONE_SOURCE + ")</span></td></tr>";
-  if (cap) h += "<tr><th>용도별 상한</th><td>" + Object.entries(cap).map(([k, v]) => k + " " + v.far + "% " + badge(v.status) + " <span class='small'>" + v.note + "</span>").join("<br>") + "</td></tr>";
-  h += "<tr><th>최대 건축면적 / 연면적(용적률)</th><td>" + n1(site.area * z.bcr / 100) + "㎡ / " + n1(site.area * z.far / 100) + "㎡</td></tr>";
-  h += "<tr><th>정북 일조 사선</th><td>" + (z.residential ? "적용 (" + SUNLIGHT.source + ": 10m 이하 1.5m, 초과 부분 높이의 1/2)" : "비적용 (전용·일반주거지역 아님)") + "</td></tr>";
-  h += "<tr><th>높이</th><td>" + (site.heightLimit > 0 ? site.heightLimit + "m " + badge(state.fields.heightLimit.s) : "제한 입력 없음") + "</td></tr>";
-  h += "<tr><th>대지안의 공지(이격)</th><td>" + Object.entries(SETBACK).map(([k, v]) => k + " 건축선 " + v.front + "m·인접 " + v.side + "m").join(" / ") + " " + badge(SETBACK_STATUS) + "</td></tr>";
-  h += "<tr><th>주차 기준</th><td>" + Object.entries(PARKING).map(([k, v]) => k + ": " + (v.per ? v.per + "㎡당 1대" : "세대당 " + v.perUnit.map((b) => b.v).join("/")) + " " + badge(v.status)).join("<br>") + "</td></tr>";
-  h += "<tr><th>용도 허용</th><td>" + ["공동주택", "업무", "근생", "숙박"].map((u) => u + " " + allowedStatus(site.zone, u)).join(" · ") + " <span class='small'>(단순화, 조례·심의 확인 필요)</span></td></tr></table>";
-  $("#rules").innerHTML = h;
+  const sun = LAW_REFS.sunlight, bcr = LAW_REFS.bcrFar;
+  return '<h2>이 땅에 적용한 한도</h2><p class="lead">숫자는 코드에 들어 있는 값을 그대로 씁니다. 조문 링크는 2026-12-15에 확인한 주소만 붙였습니다.</p>'
+    + '<table class="t"><tr><th>용도지역</th><td>' + esc(site.zone) + " " + badge(state.fields.zone.s) + "</td></tr>"
+    + "<tr><th>건폐율 / 용적률</th><td>" + z.bcr + "% / " + z.far + "% " + badge(bcr.status) + "<div class='note'>" + esc(bcr.configSource) + "</div><div class='note'>" + esc(bcr.note) + "</div><div class='links'>" + bcr.links.map((l) => '<a href="' + l.url + '" target="_blank" rel="noopener">' + esc(l.label) + "</a>").join(" · ") + "</div></td></tr>"
+    + (cap ? "<tr><th>용도별 상한</th><td>" + Object.entries(cap).map(([k, v]) => esc(k) + " " + v.far + "% " + badge(v.status) + " <span class='note'>" + esc(v.note) + "</span>").join("<br>") + "</td></tr>" : "")
+    + "<tr><th>최대 건축면적 / 연면적</th><td>" + n1(site.area * z.bcr / 100) + "㎡ / " + n1(site.area * z.far / 100) + "㎡</td></tr>"
+    + "<tr><th>정북 일조</th><td>" + (z.residential ? "적용" : "비적용 (전용·일반주거가 아님)") + " " + badge(sun.status) + "<div class='note'>" + esc(sun.configSource) + "</div><div class='note'>" + esc(sun.note) + "</div><div class='links'>" + sun.links.map((l) => '<a href="' + l.url + '" target="_blank" rel="noopener">' + esc(l.label) + "</a>").join(" · ") + "</div></td></tr>"
+    + "<tr><th>높이</th><td>" + (site.heightLimit > 0 ? site.heightLimit + "m " + badge(state.fields.heightLimit.s) : "제한 없음") + "</td></tr>"
+    + "<tr><th>대지 안 공지</th><td>" + Object.entries(SETBACK).map(([k, v]) => esc(k) + " 전면 " + v.front + "m · 측면 " + v.side + "m").join("<br>") + " " + badge(SETBACK_STATUS) + "<div class='note'>서울시 건축조례 별표라고만 적혀 있어 조문 번호 링크는 붙이지 않았습니다.</div></td></tr>"
+    + "<tr><th>주차</th><td>" + Object.entries(PARKING).map(([k, v]) => esc(k) + ": " + (v.per ? v.per + "㎡당 1대" : "세대당 " + v.perUnit.map((b) => b.v).join("/")) + " " + badge(v.status) + " <span class='note'>" + esc(v.note) + "</span>").join("<br>") + "</td></tr>"
+    + "<tr><th>용도 허용</th><td>" + ["공동주택", "업무", "근생", "숙박"].map((u) => esc(u) + " " + allowedStatus(site.zone, u)).join(" · ") + "</td></tr></table>"
+    + '<p class="note">지구단위계획·심의 조건은 반영하지 않습니다. 출처 문구: ' + esc(ZONE_SOURCE) + "</p>";
 }
 
-function renderCompare() {
-  const R = state.results; const land = state.fields.landPrice.v > 0;
-  const head = "<tr><th>대안</th><th>허용</th><th>층수/높이</th><th>건축면적</th><th>연면적(용적률)</th><th>세대·실</th><th>주차 법정/계획</th><th>총사업비" + (land ? "" : "(토지 제외)") + "</th><th>매출·가치</th><th>개발이익</th><th>이익률</th><th>" + (land ? "IRR(무차입)" : "잔여 토지가치") + "</th><th>주의</th></tr>";
-  const rows = R.map((r) => "<tr class='" + (r.alt.id === state.selected ? "sel" : "") + "' data-alt='" + r.alt.id + "'><th><span class='dot' style='background:" + r.alt.color + "'></span>" + r.alt.name + "</th><td>" + r.allowed + "</td><td>" + r.floorsAbove + "층 / " + n1(r.height) + "m</td><td>" + n1(r.footprint) + "㎡ (" + n1(r.bcrUsed) + "%)</td><td>" + n1(r.gfaTotal) + "㎡ (" + n1(r.farUsed) + "%)</td><td>" + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + "</td><td>" + r.parking.need + " / " + r.parking.supply + (r.parking.towers ? " (기계식 " + r.parking.towers + "기)" : "") + (r.parking.outdoor ? "<div class=small>옥외 " + r.parking.outdoor + "대 포함</div>" : "") + "</td><td>" + eok(r.cost.total) + "</td><td>" + eok(r.value) + "<div class='small'>" + r.revDetail + "</div></td><td><b>" + eok(r.profit) + "</b></td><td>" + pct(r.margin) + "</td><td>" + (land ? pct(r.irr) : eok(r.residual)) + "</td><td class='small'>" + [...r.flags.map((f) => "⚠ " + f), ...r.notes].join("<br>") + "</td></tr>").join("");
-  $("#compare").innerHTML = "<table class='t cmp'>" + head + rows + "</table>" + chart(R, land);
-  document.querySelectorAll("#compare tr[data-alt]").forEach((tr) => tr.addEventListener("click", () => { state.selected = tr.dataset.alt; state.floor = 2; update(false); }));
+function viewCmp() {
+  const land = +state.fields.landPrice.v > 0;
+  const best = engineBest();
+  const cards = state.results.map((r) => {
+    if (r.error) return "";
+    const pfRows = (state.pf?.rows || []).filter((x) => x.altId === r.alt.id && x.m);
+    const top = pfRows.slice().sort((a, b) => b.m.profit - a.m.profit)[0];
+    const on = r.alt.id === state.selected;
+    const metric = land ? r.profit : r.residual;
+    const max = Math.max(1, ...state.results.map((x) => Math.abs(land ? x.profit : x.residual)));
+    return '<button type="button" class="card' + (on ? " on" : "") + '" data-act="alt" data-alt="' + r.alt.id + '"><div class="nm"><span><i class="sw" style="background:' + r.alt.color + '"></i>' + esc(r.alt.name) + "</span>" + (best && best.alt.id === r.alt.id ? badge("가정") : "") + '</div>'
+      + '<div class="metrics"><span>층수</span><b>' + r.floorsAbove + "층 / " + n1(r.height) + 'm</b><span>연면적</span><b>' + n1(r.gfaTotal) + '㎡</b><span>' + (r.alt.use === "숙박" ? "객실" : "세대") + "</span><b>" + r.unitCount + '</b><span>' + (land ? "이익" : "잔여토지") + "</span><b>" + eok(metric) + "</b><span>단순 IRR</span><b>" + (land ? pct(r.irr) : "—") + "</b><span>주차</span><b>" + r.parking.need + "/" + r.parking.supply + "</b></div>"
+      + '<div class="bar"><span style="width:' + (Math.abs(metric) / max * 100) + "%;background:" + (metric < 0 ? "#b91c1c" : r.alt.color) + '"></span></div>'
+      + (top ? '<div class="note">자금 모델 최선: ' + esc(top.label) + " " + eokM(top.m.profit) + " · IRR " + pct(top.m.irr) + (state.pf.example ? " (예시 토지가)" : "") + "</div>" : '<div class="note">' + (r.flags[0] ? esc(r.flags[0]) : esc(r.allowed)) + "</div>")
+      + "</button>";
+  }).join("");
+  const cost = cur() ? costTable(cur()) : "";
+  return '<h2>여섯 가지를 나란히</h2><p class="lead">카드를 누르면 도면·3D·보고서가 그 안으로 바뀝니다. 단순 IRR은 연 단위이고, 자금 모델 숫자는 월 단위 자기자본 기준입니다.</p><div class="cards">' + cards + "</div><h3>고른 안의 공사비 나누기</h3>" + cost;
 }
-function chart(R, land) {
-  const vals = R.map((r) => (land ? r.profit : r.residual)); const max = Math.max(1, ...vals.map(Math.abs));
-  const bw = 520, rh = 26;
-  let s = "<svg class='chart' viewBox='0 0 760 " + (R.length * rh + 30) + "'><text x='0' y='14' font-size='13' font-weight='700'>" + (land ? "개발이익(토지비 포함)" : "잔여 토지가치 = 이 땅에 쓸 수 있는 최대 금액 (목표이익률 10% 가정)") + "</text>";
-  R.forEach((r, i) => { const v = vals[i]; const w = (Math.abs(v) / max) * bw; const y = 24 + i * rh;
-    s += "<text x='0' y='" + (y + 15) + "' font-size='12'>" + r.alt.name + "</text><rect x='200' y='" + y + "' width='" + w + "' height='18' fill='" + (v < 0 ? "#e74c3c" : r.alt.color) + "'/><text x='" + (205 + w) + "' y='" + (y + 14) + "' font-size='12'>" + eok(v) + "</text>"; });
+
+function costTable(r) {
+  const parts = splitCost(r);
+  const rows = parts.rows.map((d) => "<tr><td>" + esc(d.name) + "</td><td>" + Math.round(d.share * 100) + "%</td><td>" + eok(d.amount) + "</td><td>" + badge(d.status) + "</td></tr>").join("");
+  const q = civilDelta(r);
+  return '<table class="t"><tr><th>공종</th><th>비중</th><th>금액</th><th></th></tr>' + rows + "<tr><th>합계</th><td></td><th>" + eok(parts.total) + "</th><td>지수 배율 " + factor().toFixed(3) + "</td></tr></table>"
+    + '<p class="note">' + esc(DISCIPLINE_NOTE) + " " + esc(COST_INDEX.source) + "</p>"
+    + (q.q ? '<p class="note">토목 물량 점검(가정): 터파기 ' + n1(q.q.excavM3) + "㎥, 흙막이 " + n1(q.q.shoringM2) + "㎡. 단가를 넣기 전에는 금액에 넣지 않고 비중법을 씁니다.</p>" : "");
+}
+
+function viewMoney() {
+  const r = cur();
+  const rows = (state.pf?.rows || []).filter((x) => x.altId === r.alt.id);
+  const best = state.pf?.best;
+  const head = rows.map((x) => {
+    const on = state.strategy === x.sid && state.pfAlt === x.altId;
+    if (!x.m) return "<tr><th>" + esc(x.label) + "</th><td colspan='5'>" + esc(x.eligibleNote || "계산 안 함") + " " + badge("확인 필요") + "</td></tr>";
+    const star = best && best.altId === x.altId && best.sid === x.sid ? " ★" : "";
+    return '<tr class="' + (on ? "on" : "") + '"><th><button type="button" class="btn' + (on ? " on" : "") + '" data-act="strategy" data-alt="' + x.altId + '" data-sid="' + x.sid + '">' + esc(x.label + star) + "</button></th><td>" + eokM(x.m.profit) + "</td><td>" + pct(x.m.irr) + "</td><td>" + eokM(x.m.peakFunding) + "</td><td>" + eokM(x.m.equityGap) + "</td><td>" + esc(x.terminal || "") + "</td></tr>";
+  }).join("");
+  const all = (state.pf?.rows || []).filter((x) => x.m).slice().sort((a, b) => b.m.profit - a.m.profit).slice(0, 8);
+  const chart = moneyChart();
+  return '<h2>분양 · 직접 운영 · 운영 후 매각</h2><p class="lead">같은 건물 안에서 출구만 바꿔 이익이 큰 쪽을 고릅니다. 가족호텔 분양은 분양 가능 여부 확인 전이라 빼 두었습니다. ' + (landIsExample() ? badge("가정") + " 토지가 " + n1(landMillion()) + "백만원은 예시입니다." : "매입가 " + eok(state.fields.landPrice.v) + "를 사용합니다.") + "</p>"
+    + '<div class="row"><label><input type="checkbox" id="exLand"' + (state.useExampleLand ? " checked" : "") + "> 매입가가 없을 때 예시 토지가로 계산</label> 예시(백만원) <input id=\"exLandVal\" type=\"number\" value=\"" + state.exampleLandMillion + "\" style=\"width:110px\"> <span class=\"note\">" + esc(PF_DEFAULTS.exampleLandNote) + "</span></div>"
+    + '<div class="row">분양률 <input id="srate" type="number" step="0.05" min="0" max="1" value="' + state.salesRate + '" style="width:80px"> ' + badge("가정")
+    + ' 직영 고정비(백만원/월) <input id="fstay" type="number" value="' + state.fixedStay + '" style="width:80px"> ' + badge("가정")
+    + ' 오피스텔 월세(원) <input id="otRent" type="number" value="' + (state.rentExtra.officetel || 0) + '" style="width:110px"> ' + badge("추정") + tip("서울 오피스텔 전용 40㎡ 이하 평균 월세 81.2만원(2026-09, 한국부동산원 인용)에 0.8을 곱한 초기값입니다. 영등포구 실거래가 아닙니다.") + "</div>"
+    + '<table class="t"><tr><th>' + esc(r.alt.name) + '</th><th>세전 순이익</th><th>자기자본 IRR</th><th>최대 자금</th><th>추가출자</th><th>끝나는 방식</th></tr>' + (head || "<tr><td colspan='6'>계산 중입니다.</td></tr>") + "</table>"
+    + chart
+    + '<h3>일정</h3>' + timeline()
+    + '<h3>추천가 프로그램 ' + badge("추정") + "</h3>" + rateCard()
+    + '<h3>현장 리스크</h3>' + riskBox(r)
+    + '<details><summary>다른 대안까지 포함한 상위 안</summary><table class="t"><tr><th>대안</th><th>전략</th><th>순이익</th><th>IRR</th></tr>'
+    + all.map((x) => "<tr><td>" + esc(x.altName) + "</td><td>" + esc(x.label) + "</td><td>" + eokM(x.m.profit) + "</td><td>" + pct(x.m.irr) + "</td></tr>").join("")
+    + "</table></details>"
+    + '<details><summary>민감도와 손익 하한</summary><p class="note">분양률 또는 점유율 3단 × 금리 3단, 공기 0·3·6개월입니다. 전체를 누르면 몇 초 걸릴 수 있습니다.</p><button type="button" class="btn" id="sensBtn">민감도 계산</button><div id="sensBox">' + sensHtml() + "</div></details>"
+    + '<details><summary>금융 가정과 근거</summary><p class="note">' + esc(PF_DEFAULTS.note) + "</p><ul class='links'>" + PF_DEFAULTS.sources.map((s) => "<li><a href='" + s.url + "' target='_blank' rel='noopener'>" + esc(s.label) + "</a> " + badge(s.status) + "</li>").join("") + "</ul>"
+    + "<p class='note'>중도금은 공정 30% 이후 나누는 규칙을 기본으로 두었습니다. 주택이 아닌 건물에는 그대로 적용되지 않을 수 있어 확인 필요합니다. 설계비 4%+감리 2%는 config의 설계·감리 6%를 나눈 값입니다. 공사기간은 " + FINANCE.buildYears * 12 + "개월(config 공사기간)입니다.</p></details>"
+    + '<div class="row"><button type="button" class="btn" id="cfCsv">선택 안 현금흐름 CSV</button></div>';
+}
+
+function moneyChart() {
+  const pack = selectedSolve();
+  if (!pack) return "";
+  const rows = pack.res.rows;
+  const w = 720, h = 160, n = rows.length;
+  const nets = rows.map((r) => r.eq_net);
+  const max = Math.max(1, ...nets.map(Math.abs));
+  let s = '<svg class="chart" viewBox="0 0 ' + w + " " + (h + 28) + '"><text x="8" y="16" font-size="12">월별 자기자본 유입(+)·유출(−) · 단위 백만원</text>';
+  nets.forEach((v, i) => {
+    const bh = Math.abs(v) / max * (h / 2 - 8);
+    const x = 8 + (i * (w - 16)) / n;
+    const y = v >= 0 ? h / 2 - bh : h / 2;
+    s += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + Math.max(1, (w - 16) / n - 0.4).toFixed(1) + '" height="' + bh.toFixed(1) + '" fill="' + (v >= 0 ? "#1f4e79" : "#b91c1c") + '"/>';
+  });
   return s + "</svg>";
 }
-
-function cur() { return state.results.find((r) => r.alt.id === state.selected) || state.results[0]; }
-function renderPlan() {
-  const r = cur(); const site = siteObj();
-  if (state.floor > r.floors.length) state.floor = r.floors.length;
-  $("#floorSel").innerHTML = r.floors.map((f, i) => "<option value='" + (i + 1) + "'" + (i + 1 === state.floor ? " selected" : "") + ">" + f.name + (f.layout ? " (" + f.layout.units.length + (r.alt.use === "숙박" ? "실" : "세대") + ")" : "") + "</option>").join("");
-  const P = planPrimitives(r, state.floor - 1, site);
-  $("#plan").innerHTML = toSVG(P, r.site);
-  $("#planTitle").textContent = r.alt.name + " · " + r.floors[state.floor - 1].name;
+function selectedSolve() {
+  if (!state.pf) return null;
+  const r = state.results.find((x) => x.alt.id === (state.pfAlt || state.selected)) || cur();
+  const sid = state.strategy || state.pf.best?.sid;
+  const list = configsFor(siteObj(), r, { ...pfUi(), rentWon: state.rentExtra[r.alt.id] || 0 });
+  const st = list.find((x) => x.sid === sid && x.eligible) || list.find((x) => x.eligible);
+  if (!st) return null;
+  if (state.salesRate) st.cfg.sales.sales_rate = +state.salesRate;
+  const res = solve(st.cfg);
+  return { st, res, m: metrics(st.cfg, res) };
 }
-function render3(keep) {
-  const r = cur(); const site = siteObj();
-  $("#cut").max = r.floors.length; if (!state.cut || state.cut > r.floors.length) state.cut = r.floors.length;
-  $("#cut").value = state.cut; $("#cutLabel").textContent = state.cut >= r.floors.length ? "전체" : state.cut + "층까지(내부 배치)";
-  render3D(r, site, { cutLevel: state.cut >= r.floors.length ? 999 : state.cut, keepCamera: keep });
+function timeline() {
+  const pack = selectedSolve();
+  if (!pack) return '<p class="note">토지가가 있으면 일정이 나옵니다.</p>';
+  const sc = pack.res.sc;
+  return '<div class="tl">' + TIMELINE_STEPS.map(([k, name]) => sc[k] == null ? "" : '<div class="st"><strong>M+' + sc[k] + '</strong><div class="b"></div><span>' + name + "</span></div>").join("") + "</div><p class='note'>이번 달 단계: " + esc(stageLabel(Math.min(sc.m_end, sc.m_complete), sc, pack.st.mode)) + " 흐름의 한 지점입니다. 기간은 입력 가정입니다.</p>";
+}
+function rateCard() {
+  const seasons = [["winter", "겨울(12–2)", "추정"], ["spring", "봄", "가정"], ["summer", "여름", "가정"], ["fall", "가을", "가정"]];
+  const body = seasons.map(([k, name, st]) => {
+    const d = state.rate[k];
+    return "<tr><th>" + name + " " + badge(st) + "</th>" + ["monThu", "fri", "sat", "sun"].map((day) => '<td><input type="number" data-rate="' + k + "." + day + '" value="' + d[day] + '"></td>').join("") + "<td>" + Math.round(weeklyAdr(d)).toLocaleString("ko-KR") + "</td></tr>";
+  }).join("");
+  return '<p class="note">' + esc(RATE_CARD_SEED.note) + " 네 계절 평균 ADR " + Math.round(blendedAdr(state.rate)).toLocaleString("ko-KR") + "원. 시드: " + esc(HOTEL_SEED.source) + "</p>"
+    + '<table class="t"><tr><th>계절</th><th>월–목</th><th>금</th><th>토</th><th>일</th><th>요일 가중</th></tr>' + body + "</table>"
+    + '<div class="row">운영 점유율(비우면 대안 기본값) <input id="occ" type="number" step="0.01" placeholder="0.75" value="' + (state.hotelOcc ?? "") + '" style="width:90px"> ' + badge("가정") + "</div>";
+}
+function riskBox(r) {
+  const rk = scoreRisk(r);
+  const q = civilDelta(r);
+  return '<div class="grid2"><div class="panel"><div class="score ' + rk.grade + '">' + rk.score + '</div><div>' + rk.grade + ' ' + badge("가정") + '</div><ul>' + rk.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + '</ul></div>'
+    + '<div><div class="row">터파기 깊이(m) <input id="depth" type="number" step="0.1" value="' + state.risk.depth + '" style="width:80px"> 인접 거리(m) <input id="adj" type="number" step="0.1" placeholder="모름" value="' + esc(state.risk.adjacent) + '" style="width:80px"> 공기 지연(월) <input id="delay" type="number" value="' + state.risk.delay + '" style="width:70px"></div>'
+    + '<p class="note">점수 구간(깊이 4m·8m, 인접 2m·4m, 도로 4m·6m, 지연 3·6개월)은 점검용 가정입니다. 법규 기준이 아닙니다. ' + esc(MEP_PLAN.note) + "</p>"
+    + (q.q ? '<div class="row">터파기 단가(원/㎥) <input id="exP" type="number" value="' + state.excavPrice + '" style="width:110px"> 흙막이 단가(원/㎡) <input id="shP" type="number" value="' + state.shorePrice + '" style="width:110px"></div><label><input type="checkbox" id="civilOn"' + (state.civilApply ? " checked" : "") + "> 물량식 토목이 비중과 다르면 차액을 자금 모델에 반영</label><p class='note'>물량식 " + eok(q.qtyCost) + " / 비중 " + eok(q.share) + ". 단가가 0이면 비중법을 유지합니다.</p>" : "")
+    + "</div></div>";
+}
+function scoreRisk(r) {
+  let score = 0;
+  const notes = [];
+  const depth = +state.risk.depth || 0;
+  if (depth >= 8) { score += 30; notes.push("터파기 " + depth + "m. 흙막이 비용과 공기가 커질 수 있습니다."); }
+  else if (depth >= 4) { score += 18; notes.push("지하 깊이 " + depth + "m 가정. 인접 건물과 매설물을 확인하세요."); }
+  else if (depth > 0) { score += 8; notes.push("얕은 터파기입니다."); }
+  else notes.push("지하층을 두지 않았습니다. 설비 실은 1층에 두기 어렵으면 도면에서 빠질 수 있습니다.");
+  const adj = state.risk.adjacent === "" ? null : +state.risk.adjacent;
+  if (adj == null || Number.isNaN(adj)) { score += 20; notes.push("인접 건물 거리가 비어 있습니다."); }
+  else if (adj < 2) { score += 25; notes.push("인접 거리 " + adj + "m. 흙막이·소음을 확인하세요."); }
+  else if (adj < 4) { score += 12; notes.push("인접 거리가 짧습니다."); }
+  const road = +state.fields.roadWidth.v;
+  if (!(road > 0)) { score += 10; notes.push("도로 폭이 없습니다."); }
+  else if (road < 4) { score += 22; notes.push("도로 " + road + "m. 공사 차량 진출입을 확인하세요."); }
+  else if (road < 6) { score += 12; notes.push("도로 폭이 6m보다 좁습니다. 상태 " + state.fields.roadWidth.s + "."); }
+  else notes.push("앞 도로 " + road + "m (" + state.fields.roadWidth.s + ").");
+  const delay = +state.risk.delay || 0;
+  const allow = Math.max(6, Math.ceil(0.2 * FINANCE.buildYears * 12));
+  if (delay >= 6) { score += 28; notes.push("공기 " + delay + "개월 지연. 책임준공 여유 " + allow + "개월과 겹치는지 확인이 필요합니다."); }
+  else if (delay >= 3) { score += 14; notes.push("공기 지연은 이자 비용을 늘립니다. 자금 모델에 이 지연을 넣었습니다."); }
+  else notes.push("공기 지연을 넣지 않았습니다.");
+  if (r && r.parking.supply < r.parking.need) { score += 15; notes.push("주차 " + r.parking.supply + "대 / 법정 계산 " + r.parking.need + "대."); }
+  return { score: Math.min(100, score), grade: score >= 60 ? "높음" : score >= 30 ? "중간" : "낮음", notes };
+}
+function sensHtml() {
+  if (!state.sens) return "";
+  return '<table class="t"><tr><th>구분</th><th>값</th><th>금리</th><th>IRR</th><th>순이익</th></tr>' + state.sens.map((s) => "<tr><td>" + esc(s.kind) + "</td><td>" + s.b + "</td><td>" + (s.bp > 0 ? "+" : "") + s.bp + "bp</td><td>" + pct(s.irr) + "</td><td>" + eokM(s.profit) + (s.debtEnd > 0.5 || s.gap > 0.5 ? " ⚠" : "") + "</td></tr>").join("") + "</table>";
 }
 
-function reportHTML(img) {
-  const r = cur(); const site = siteObj(); const R = state.results; const land = site.landPrice > 0;
-  const f = state.fields; const typ = r.floors.findIndex((x) => x.layout);
-  const plan = toSVG(planPrimitives(r, typ >= 0 ? typ : 0, site), r.site, { scale: 12 });
-  let h = "<div class='rep'><div class='rh'><b>토지 사업성 검토 보고서</b><span>" + LABEL + "</span></div>";
-  h += "<div class='rg'><div><h4>대지</h4><table class='t s'>" + [["주소", f.address], ["대지면적", { ...f.area, v: f.area.v + "㎡" }], ["용도지역", f.zone], ["최고높이", { ...f.heightLimit, v: f.heightLimit.v ? f.heightLimit.v + "m" : "없음" }], ["토지가", { ...f.landPrice, v: f.landPrice.v ? eok(f.landPrice.v) : "미입력" }]].map(([k, x]) => "<tr><th>" + k + "</th><td>" + x.v + " " + badge(x.s) + "</td></tr>").join("") + "</table>";
-  h += "<h4>법적 한도</h4><p class='small'>건폐율 " + ZONES[site.zone].bcr + "% · 용적률 " + ZONES[site.zone].far + "% (서울시 조례) · 최대 연면적 " + n1(site.area * ZONES[site.zone].far / 100) + "㎡ · 정북일조 " + (ZONES[site.zone].residential ? "적용" : "비적용") + "</p></div>";
-  h += "<div>" + (img ? "<img class='r3' src='" + img + "'>" : "") + "</div></div>";
-  h += "<h4>대안 비교</h4><table class='t s'><tr><th>대안</th><th>층</th><th>연면적</th><th>세대·실</th><th>주차</th><th>총사업비</th><th>가치</th><th>개발이익</th><th>" + (land ? "IRR" : "잔여 토지가치") + "</th></tr>" + R.map((x) => "<tr" + (x.alt.id === r.alt.id ? " class='sel'" : "") + "><th>" + x.alt.name + (x.flags.length ? " ⚠" : "") + "</th><td>" + x.floorsAbove + "</td><td>" + n1(x.gfaTotal) + "</td><td>" + x.unitCount + "</td><td>" + x.parking.need + "/" + x.parking.supply + "</td><td>" + eok(x.cost.total) + "</td><td>" + eok(x.value) + "</td><td>" + eok(x.profit) + "</td><td>" + (land ? pct(x.irr) : eok(x.residual)) + "</td></tr>").join("") + "</table>";
-  h += "<div class='rg'><div class='rp'>" + plan + "</div><div><h4>선택안: " + r.alt.name + "</h4><p class='small'>" + r.floorsAbove + "개 층, 높이 " + n1(r.height) + "m, 건축면적 " + n1(r.footprint) + "㎡, 연면적 " + n1(r.gfaTotal) + "㎡, " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + ", 매출 근거: " + r.revDetail + ".</p><p class='small'>" + [...r.flags, ...r.notes].join(" / ") + "</p>";
-  h += "<h4>표시 기준</h4><p class='small'>도면 확인 = 사용자 제공 도면 값, 공개자료 확인 = 공공 페이지 확인, 가정 = 시뮬레이터 기본값, 확인 필요 = 공부·조례·현장 확인 전. 공사비·분양가·임대료·ADR·캡레이트·이격거리는 모두 가정입니다. 인허가·실시설계·구조·설비·소방 검토는 포함하지 않습니다.</p></div></div>";
-  h += "<div class='rf'>" + VERSION + " · " + new Date().toLocaleDateString("ko-KR") + " · " + LABEL + "</div></div>";
-  return h;
-}
-function renderReport() { $("#report").innerHTML = reportHTML(state.img); }
-
-function renderActual() {
-  const el = $("#actual");
-  if (state.preset !== "dangsan") { el.innerHTML = "<p class='small'>시험 대지(당산동2가 11-5)일 때만 실제 건물과 비교합니다.</p>"; return; }
-  const h = state.results.find((r) => r.alt.id === "hotel"); const A = ACTUAL_HOTEL;
-  const row = (k, sim, act, note = "") => "<tr><th>" + k + "</th><td>" + sim + "</td><td>" + act + "</td><td class='small'>" + note + "</td></tr>";
-  el.innerHTML = "<table class='t'><tr><th>항목</th><th>시뮬레이터(가족호텔안)</th><th>실제 계획(도면)</th><th>해석</th></tr>" +
-    row("건축면적 / 건폐율", n1(h.footprint) + "㎡ / " + n1(h.bcrUsed) + "%", A.buildingArea + "㎡ / " + A.bcr + "%", "시뮬레이터는 법정 최대(60%)까지 채움") +
-    row("용적률 산정 연면적", n1(h.gfaTotal) + "㎡ / " + n1(h.farUsed) + "%", A.farArea + "㎡ / " + A.far + "%", "차이 " + n1(h.gfaTotal - A.farArea) + "㎡") +
-    row("층수", h.floorsAbove + "개 층(지상)", A.floors, "실제는 기준층을 작게(약 154~168㎡) 해서 층을 더 쌓음") +
-    row("객실 수", h.unitCount + "실", A.rooms + "실", A.roomsNote) +
-    row("객실 면적", h.units.length ? n1(Math.min(...h.units.map((u) => u.area))) + "~" + n1(Math.max(...h.units.map((u) => u.area))) + "㎡" : "-", A.roomArea, "가족호텔 19㎡ 이상 조건") +
-    row("주차 법정/계획", h.parking.need + " / " + h.parking.supply + "대", A.parkingLegal + " / " + A.parkingPlan + "대", A.parkingNote) +
-    row("높이", n1(h.height) + "m", A.height, "제한 31.09m") + "</table><p class='small'>출처: " + A.src + "</p>";
+function viewPlan() {
+  const r = cur();
+  const floors = r.floors.map((f, i) => '<option value="' + (i + 1) + '"' + (i + 1 === state.floor ? " selected" : "") + ">" + esc(f.name) + (f.layout ? " (" + f.layout.units.length + (r.alt.use === "숙박" ? "실" : "세대") + ")" : "") + "</option>").join("");
+  const sheets = [["plan", "평면도"], ["site", "배치도"], ["section", "단면도"], ["basement", "지하층"], ["roof", "옥상"]];
+  return '<h2>도면 ' + esc(r.alt.name) + '</h2><p class="lead">' + LABEL + '. 벽 두께, 문·창, 계단·엘리베이터, 치수, 축, 방위, 스케일바를 넣었습니다. 설비·토목은 자리 표시이며 법정 최소 면적이 아닙니다.</p>'
+    + '<div class="row">' + sheets.map(([id, name]) => '<button type="button" class="btn' + (state.sheet === id ? " on" : "") + '" data-act="sheet" data-sheet="' + id + '">' + name + "</button>").join("")
+    + (state.sheet === "plan" ? '<select id="floorSel">' + floors + "</select>" : "")
+    + '</div><div class="checks"><label><input type="checkbox" id="lyMep"' + (state.layers.mep ? " checked" : "") + "> 전기·기계·소방</label><label><input type=\"checkbox\" id=\"lyCiv\"" + (state.layers.civil ? " checked" : "") + "> 토목·오수·우수·램프</label></div>"
+    + '<div class="row"><button type="button" class="btn" id="dxfBtn">이 도면 DXF</button><button type="button" class="btn" id="dxfAllBtn">전층+배치+단면 DXF</button><button type="button" class="btn" id="svgBtn">SVG</button><button type="button" class="btn" id="pdfBtn">PDF(인쇄)</button><button type="button" class="btn" id="ifcBtn">IFC</button></div>'
+    + '<div class="plan" id="sheet"></div>';
 }
 
-function update(rebuildInputs = true) {
+function view3d() {
+  const floors = (cur()?.floors || []).map((f) => '<option value="' + f.level + '"' + (state.isolate == f.level ? " selected" : "") + ">" + esc(f.name) + "</option>").join("");
+  const disc = (id, label) => '<label><input type="checkbox" data-disc="' + id + '"' + (state.disciplines[id] ? " checked" : "") + "> " + label + "</label>";
+  return '<h2>3D</h2><p class="lead">층을 끌어 올리고, 단면을 자르고, 해를 켜면 그림자가 납니다. 인접 건물과 도로 맞은편은 위치가 확인되지 않은 맥락입니다. 해의 위치는 시각용 가정이며 일조 계산이 아닙니다.</p>'
+    + '<div class="row"><label>층 간격 <input id="explode" type="range" min="0" max="6" step="0.1" value="' + state.explode + '"></label>'
+    + '<label>단면 <input id="section" type="range" min="0.25" max="1" step="0.01" value="' + state.section + '"></label>'
+    + '<label>시각 <input id="sunHour" type="range" min="8" max="17" step="1" value="' + state.sunHour + '"></label>'
+    + '<label><input type="checkbox" id="sun"' + (state.sun ? " checked" : "") + "> 해·그림자</label>"
+    + '<label><input type="checkbox" id="rooms"' + (state.showRooms ? " checked" : "") + "> 가구</label>"
+    + '<label>층만 <select id="isolate"><option value="0">전체</option>' + floors + "</select></label></div>"
+    + '<div class="checks">' + disc("arch", "건축") + disc("mech", "기계") + disc("elec", "전기") + disc("fire", "소방") + disc("civil", "토목") + "</div>"
+    + '<div id="viewSlot"></div><p class="note">드래그로 돌리고, 휠로 확대합니다. 빨간 면은 최고높이입니다.</p>';
+}
+
+function viewReport() {
+  const r = cur();
   const site = siteObj();
-  state.results = ALTERNATIVES.map((a) => evaluate(site, a));
-  if (rebuildInputs) renderInputs();
-  renderRules(site); renderCompare(); renderPlan(); render3(false); renderActual();
-  setTimeout(() => { state.img = snapshot(); renderReport(); }, 400);
+  const img = snapshot();
+  const plan = toSVG(sheetPrimitives(r, site, "plan", { floorIndex: Math.max(0, r.floors.findIndex((f) => f.layout)), basementDepth: 0 }), null, { scale: 14 });
+  const best = state.pf?.best;
+  const rk = scoreRisk(r);
+  const act = state.preset === "dangsan" ? actualBlock() : "";
+  return '<h2>보고서</h2><div class="row noprint"><button type="button" class="btn primary" id="repPdf">PDF로 저장(인쇄)</button><button type="button" class="btn" id="packBtn">건축사 검토 패키지</button><button type="button" class="btn" id="mailBtn">검토 요청 메일 초안</button></div>'
+    + '<p class="note noprint">메일의 architect@example.com 은 자리표시자입니다. 실제 건축사 주소로 바꾸세요. 패키지에는 DXF·IFC·SVG·요약이 들어 있고, PDF는 인쇄로 저장합니다.</p>'
+    + '<article class="rep" id="report">'
+    + '<header class="row" style="justify-content:space-between"><strong>토지 사업성 검토</strong><span class="stamp">' + LABEL + "</span></header>"
+    + "<p>" + esc(site.address) + " · " + esc(site.zone) + " · 대지 " + n1(site.area) + "㎡ · 최고높이 " + (site.heightLimit || "없음") + "m</p>"
+    + "<h3>고른 안: " + esc(r.alt.name) + "</h3><p>" + r.floorsAbove + "개 층, 높이 " + n1(r.height) + "m, 연면적 " + n1(r.gfaTotal) + "㎡, " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + ". " + esc(r.revDetail) + "</p>"
+    + (best ? "<p>자금 모델 추천: " + esc(best.altName) + " / " + esc(best.label) + " · 순이익 " + eokM(best.m.profit) + " · IRR " + pct(best.m.irr) + (state.pf.example ? " · 토지가는 예시 가정" : "") + "</p>" : "")
+    + '<div class="grid2"><div>' + plan + '</div><div>' + (img ? '<img alt="3D" src="' + img + '" style="width:100%">' : "") + "</div></div>"
+    + costTable(r)
+    + "<h3>리스크 점수 " + rk.score + " (" + rk.grade + ", 가정)</h3><ul>" + rk.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>"
+    + act
+    + '<p class="note">' + VERSION + " · " + new Date().toLocaleDateString("ko-KR") + " · " + LABEL + " · 인허가·실시설계·구조 검토는 포함하지 않습니다.</p></article>";
 }
 
-// 이벤트
-$("#presetSel").innerHTML = Object.entries(PRESETS).map(([k, p]) => "<option value='" + k + "'>" + p.label + "</option>").join("");
-$("#presetSel").addEventListener("change", (e) => { loadPreset(e.target.value); renderEcon(); update(); });
-$("#floorSel").addEventListener("change", (e) => { state.floor = +e.target.value; renderPlan(); });
-$("#cut").addEventListener("input", (e) => { state.cut = +e.target.value; render3(true); });
-const dl = (name, data, type) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click(); };
-const fname = (ext, all) => { const r = cur(); return "landsim_" + (state.preset) + "_" + r.alt.id + (all ? "_전층" : "_" + r.floors[state.floor - 1].level + "F") + "_" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + "." + ext; };
-$("#dxfBtn").addEventListener("click", () => { const r = cur(); dl(fname("dxf"), toDXF(planPrimitives(r, state.floor - 1, siteObj())), "application/dxf"); });
-$("#dxfAllBtn").addEventListener("click", () => dl(fname("dxf", true), toDXF(allFloorsPrimitives(cur(), siteObj())), "application/dxf"));
-$("#svgBtn").addEventListener("click", () => dl(fname("svg"), $("#plan").innerHTML, "image/svg+xml"));
-$("#planPdfBtn").addEventListener("click", () => { document.body.dataset.print = "plan"; window.print(); });
-$("#repPdfBtn").addEventListener("click", () => { state.img = snapshot(); renderReport(); document.body.dataset.print = "report"; setTimeout(() => window.print(), 100); });
+function actualBlock() {
+  const h = state.results.find((r) => r.alt.id === "hotel");
+  if (!h) return "";
+  const A = ACTUAL_HOTEL;
+  const row = (k, sim, act, note) => "<tr><th>" + k + "</th><td>" + sim + "</td><td>" + act + "</td><td class='note'>" + note + "</td></tr>";
+  return "<h3>실제 준공 도면과 비교 (당산동2가 11-5)</h3><table class='t'><tr><th>항목</th><th>이 화면의 가족호텔안</th><th>사용승인 예정도면</th><th></th></tr>"
+    + row("용적률 산정 연면적", n1(h.gfaTotal) + "㎡", A.farArea + "㎡", "도면 1,465.33㎡와 나란히 봅니다.")
+    + row("객실", h.unitCount + "실", A.rooms + "실", A.roomsNote)
+    + row("층수", h.floorsAbove + "개 층", A.floors, "실제는 기준층을 줄여 층을 더 쌓았습니다.")
+    + row("건축면적", n1(h.footprint) + "㎡ / " + n1(h.bcrUsed) + "%", A.buildingArea + "㎡ / " + A.bcr + "%", "이 화면은 건폐율 한도까지 채웁니다.")
+    + row("높이", n1(h.height) + "m", A.height, "제한 31.09m")
+    + "</table><p class='note'>" + esc(A.src) + "</p>";
+}
+
+function download(data, name, type) {
+  const blob = data instanceof Uint8Array ? new Blob([data], { type }) : new Blob([data], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+}
+function fname(ext) {
+  const r = cur();
+  return "landsim_" + state.preset + "_" + r.alt.id + "_" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + "." + ext;
+}
+function currentSheet() {
+  return sheetPrimitives(cur(), siteObj(), state.sheet, { floorIndex: state.floor - 1, basementDepth: +state.risk.depth || 0 });
+}
+function summaryText() {
+  const r = cur();
+  const site = siteObj();
+  const best = state.pf?.best;
+  const lines = [
+    LABEL,
+    site.address + " / " + site.zone + " / 대지 " + site.area + "㎡",
+    "선택 안: " + r.alt.name + " / 연면적 " + r.gfaTotal + "㎡ / " + r.unitCount + " / 높이 " + r.height + "m",
+    best ? "자금 모델 추천: " + best.altName + " / " + best.label + " / 순이익 " + Math.round(best.m.profit) + "백만원 / IRR " + pct(best.m.irr) : "자금 모델 없음",
+    landIsExample() ? "토지가 " + landMillion() + "백만원은 예시 가정이며 실제 매입가가 아닙니다." : "매입가 " + site.landPrice + "원",
+    "공사비 공종 비중은 가정. 설비·토목 도면은 계획 자리이며 설계도서가 아닙니다.",
+    VERSION,
+  ];
+  return lines.join("\n");
+}
+
+function recompute() {
+  state.results = ALTERNATIVES.map((a) => evaluate(siteObj(), a));
+  if (!state.results.some((r) => r.alt.id === state.selected)) state.selected = state.results[0].alt.id;
+  schedulePf();
+  paint();
+}
+
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-act]");
+  if (!t) return;
+  const act = t.dataset.act;
+  if (act === "step") { state.step = t.dataset.step; paint(); }
+  if (act === "alt") { state.selected = t.dataset.alt; state.pfAlt = t.dataset.alt; state.floor = 2; state.sens = null; paint(); }
+  if (act === "strategy") { state.strategy = t.dataset.sid; state.pfAlt = t.dataset.alt; state.selected = t.dataset.alt; if (state.step === "money") paintPanel(); paintDash(); }
+  if (act === "sheet") { state.sheet = t.dataset.sheet; paintPanel(); }
+});
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset.k) {
+    const k = t.dataset.k;
+    state.fields[k].v = t.type === "checkbox" ? t.checked : t.type === "number" ? +t.value : t.value;
+    if (String(state.fields[k].s).endsWith("확인")) state.fields[k].s = "확인 필요";
+    state.fields[k].src = "사용자 수정값";
+    recompute();
+  } else if (t.dataset.s) { state.fields[t.dataset.s].s = t.value; paint(); }
+  else if (t.dataset.e) {
+    state.econ[t.dataset.e] = +t.value;
+    if (t.dataset.e.endsWith("_price") || t.dataset.e.endsWith("_rent") || t.dataset.e === "hotel_adr") {
+      const id = t.dataset.e.split("_")[0];
+      const alt = ALTERNATIVES.find((a) => a.id === id);
+      if (alt && alt.revenue.mode === "sale" && t.dataset.e.endsWith("_price")) { /* price override read in evaluate via econ */ }
+    }
+    recompute();
+  } else if (t.dataset.rate) {
+    const [season, day] = t.dataset.rate.split(".");
+    state.rate[season][day] = +t.value;
+    recompute();
+  } else if (t.dataset.disc) {
+    state.disciplines[t.dataset.disc] = t.checked;
+    show3d(true);
+  } else if (t.id === "presetSel") { loadPreset(t.value); recompute(); }
+  else if (t.id === "cidx") { state.costIndex = +t.value || COST_INDEX.value; recompute(); }
+  else if (t.id === "floorSel") { state.floor = +t.value; paintPanel(); }
+  else if (t.id === "exLand") { state.useExampleLand = t.checked; recompute(); }
+  else if (t.id === "exLandVal") { state.exampleLandMillion = +t.value; recompute(); }
+  else if (t.id === "srate") { state.salesRate = +t.value; recompute(); }
+  else if (t.id === "otRent") { state.rentExtra.officetel = +t.value; recompute(); }
+  else if (t.id === "fstay") { state.fixedStay = +t.value; recompute(); }
+  else if (t.id === "occ") { state.hotelOcc = t.value === "" ? null : +t.value; recompute(); }
+  else if (t.id === "depth") { state.risk.depth = +t.value; recompute(); }
+  else if (t.id === "adj") { state.risk.adjacent = t.value; paint(); }
+  else if (t.id === "delay") { state.risk.delay = +t.value; recompute(); }
+  else if (t.id === "exP") { state.excavPrice = +t.value; paint(); }
+  else if (t.id === "shP") { state.shorePrice = +t.value; paint(); }
+  else if (t.id === "civilOn") { state.civilApply = t.checked; recompute(); }
+  else if (t.id === "lyMep") { state.layers.mep = t.checked; paintPanel(); }
+  else if (t.id === "lyCiv") { state.layers.civil = t.checked; paintPanel(); }
+  else if (t.id === "sun") { state.sun = t.checked; show3d(true); }
+  else if (t.id === "rooms") { state.showRooms = t.checked; show3d(true); }
+  else if (t.id === "isolate") { state.isolate = +t.value; show3d(true); }
+});
+document.addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.id === "explode") { state.explode = +t.value; show3d(true); }
+  if (t.id === "section") { state.section = +t.value; show3d(true); }
+  if (t.id === "sunHour") { state.sunHour = +t.value; show3d(true); }
+});
+document.addEventListener("click", (e) => {
+  const id = e.target.id;
+  if (id === "lookupBtn") doLookup();
+  if (id === "dxfBtn") download(toDXF(currentSheet()), fname("dxf"), "application/dxf");
+  if (id === "dxfAllBtn") download(toDXF(allFloorsPrimitives(cur(), siteObj(), { basementDepth: +state.risk.depth || 0 })), fname("dxf"), "application/dxf");
+  if (id === "svgBtn") download($("#sheet").innerHTML, fname("svg"), "image/svg+xml");
+  if (id === "pdfBtn") { document.body.dataset.print = "plan"; window.print(); }
+  if (id === "repPdf") { document.body.dataset.print = "report"; window.print(); }
+  if (id === "ifcBtn") download(toIFC(cur(), siteObj(), { basementDepth: +state.risk.depth || 0 }), fname("ifc"), "application/x-step");
+  if (id === "packBtn") {
+    const r = cur(), site = siteObj();
+    const zip = buildZip([
+      { name: "요약.txt", data: summaryText() },
+      { name: "도면_전층.dxf", data: toDXF(allFloorsPrimitives(r, site, { basementDepth: +state.risk.depth || 0 })) },
+      { name: "모델.ifc", data: toIFC(r, site, { basementDepth: +state.risk.depth || 0 }) },
+      { name: "기준층.svg", data: toSVG(sheetPrimitives(r, site, "plan", { floorIndex: Math.max(0, r.floors.findIndex((f) => f.layout)) })) },
+      { name: "읽는법.txt", data: LABEL + "\nPDF는 화면의 인쇄 기능으로 저장하세요. DXF 한글은 \\U+ 코드입니다.\n" },
+    ]);
+    download(zip, fname("zip"), "application/zip");
+  }
+  if (id === "mailBtn") {
+    const body = summaryText();
+    location.href = "mailto:architect@example.com?subject=" + encodeURIComponent("사업검토 요청 — " + (state.fields.address.v || "")) + "&body=" + encodeURIComponent(body);
+  }
+  if (id === "cfCsv") {
+    const pack = selectedSolve();
+    if (!pack) return;
+    const keys = ["month", "stage", "eq_contrib", "eq_dist", "cash_end"];
+    const lines = [keys.join(",")];
+    for (const row of pack.res.rows) lines.push(keys.map((k) => row[k] ?? "").join(","));
+    download(lines.join("\n"), fname("csv"), "text/csv");
+  }
+  if (id === "sensBtn") {
+    const pack = selectedSolve();
+    if (!pack) return;
+    $("#sensBox").textContent = "계산 중…";
+    setTimeout(() => {
+      state.sens = sensitivity(pack.st.cfg, { rate_delta_bp: [-100, 0, 100], values: pack.st.mode === "sale" ? [0.6, 0.8, 1] : [0.6, 0.75, 0.85], construction_delay_months: [0, 3, 6], delay_rate_bp: [0, 100] });
+      const be = breakevens(pack.st.cfg);
+      const flags = riskFlags(pack.st.cfg, pack.res, pack.m, be);
+      $("#sensBox").innerHTML = "<p>상환 하한 " + (be.repay == null ? "불가" : pct(be.repay)) + " · 손익분기 " + (be.breakeven == null ? "불가" : pct(be.breakeven)) + " (" + esc(be.axis) + ")</p>"
+        + flags.map((f) => "<p>" + badge(f.level === "높음" ? "확인 필요" : "가정") + " " + esc(f.msg) + "</p>").join("")
+        + sensHtml();
+    }, 30);
+  }
+});
 window.addEventListener("afterprint", () => { delete document.body.dataset.print; });
-$("#lookupBtn").addEventListener("click", async () => {
-  const key = $("#vkey").value.trim(); localStorage.setItem("vworldKey", key);
+
+async function doLookup() {
+  const key = $("#vkey").value.trim();
+  localStorage.setItem("vworldKey", key);
   $("#lookupMsg").textContent = "조회 중…";
   try {
     const out = await lookupVworld(state.fields.address.v, key, $("#vdomain").value.trim());
     for (const [k, v] of Object.entries(out.fields)) state.fields[k] = v;
-    $("#lookupMsg").textContent = out.msg; update();
-  } catch (e) { $("#lookupMsg").textContent = "자동 조회 실패: " + e.message + " — 값은 직접 입력하세요."; }
-});
-$("#vkey").value = localStorage.getItem("vworldKey") || "";
-document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
-function showTab(t) { document.querySelectorAll("section.tab").forEach((s) => (s.hidden = s.id !== "tab-" + t)); document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); if (t === "3d") setTimeout(() => render3(true), 50); if (t === "report") { state.img = snapshot(); renderReport(); } }
+    $("#lookupMsg").textContent = out.msg;
+    recompute();
+  } catch (err) { $("#lookupMsg").textContent = "자동 조회 실패: " + err.message; }
+}
 
 loadPreset(state.preset in PRESETS ? state.preset : "dangsan");
-$("#presetSel").value = state.preset;
 init3D($("#view3d"));
-renderEcon(); update();
-showTab(qs.get("tab") || "site");
-if (qs.get("cut")) { state.cut = +qs.get("cut"); render3(false); }
-if (qs.get("print")) setTimeout(() => { state.img = snapshot(); renderReport(); document.body.dataset.print = qs.get("print"); document.body.classList.add("ready"); }, 1500);
-else setTimeout(() => document.body.classList.add("ready"), 1200);
+const vkey = $("#vkey");
+recompute();
+setTimeout(() => { const el = $("#vkey"); if (el) el.value = localStorage.getItem("vworldKey") || ""; }, 0);

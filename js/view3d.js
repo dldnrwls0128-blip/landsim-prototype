@@ -1,98 +1,184 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { buildModel, modelSolids } from "./geom.js";
 
-let renderer, scene, camera, controls, group, host;
+let renderer, scene, camera, controls, world, content, host, sun, hemi;
+
+const COLOR = {
+  SLAB: 0xd5dbe0, WALL: 0xf3efe6, WINDOW: 0x9fd8ea, UNIT: 0xffffff, ROOF: 0xb7c0c7, STAIR: 0x4b5563,
+  ELEV: 0x374151, SHAFT: 0xd97706, RETAIL: 0xf0c9a0, LOBBY: 0xd9d3cb, PARK: 0x8fb8d6, RAMP: 0x9aa3ad,
+  ELEC: 0xe6c229, GEN: 0xe09f3e, MECH: 0x4aa3df, FIRE: 0xd64545, WATER: 0x3d8eb9, SEWER: 0x8d6a3a,
+  EXCAV: 0xc4a574, ODU: 0x94a3b8, CORR: 0xeef2f4,
+};
+const DISC = {
+  arch: ["SLAB", "WALL", "WINDOW", "UNIT", "ROOF", "ELEV", "STAIR", "RETAIL", "LOBBY", "PARK", "RAMP", "CORR"],
+  mech: ["MECH", "WATER", "ODU"],
+  elec: ["ELEC", "GEN", "SHAFT"],
+  fire: ["FIRE", "STAIR"],
+  civil: ["EXCAV", "SEWER", "STORM", "RAMP"],
+};
+
+function layerOn(layer, disc) {
+  if (!disc) return true;
+  const keys = Object.keys(DISC).filter((k) => DISC[k].includes(layer));
+  if (!keys.length) return disc.arch !== false;
+  return keys.some((k) => disc[k] !== false);
+}
+
 export function init3D(el) {
   host = el;
   renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = true;
+  renderer.localClippingEnabled = true;
   el.appendChild(renderer.domElement);
-  scene = new THREE.Scene(); scene.background = new THREE.Color(0xeef2f5);
-  camera = new THREE.PerspectiveCamera(40, 1, 0.5, 2000);
-  controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x99aabb, 1.4));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(-30, 60, 40); sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60 });
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xe7edf2);
+  camera = new THREE.PerspectiveCamera(40, 1, 0.4, 2000);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.maxPolarAngle = Math.PI * 0.49;
+  hemi = new THREE.HemisphereLight(0xfffaf3, 0x8aa0b4, 1.15);
+  scene.add(hemi);
+  sun = new THREE.DirectionalLight(0xfff5e6, 1.55);
+  sun.position.set(-28, 48, 32);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -40, right: 50, top: 40, bottom: -40, near: 1, far: 180 });
   scene.add(sun);
-  group = new THREE.Group(); scene.add(group);
-  const ro = new ResizeObserver(resize); ro.observe(el); resize();
+  world = new THREE.Group();
+  scene.add(world);
+  content = new THREE.Group();
+  world.add(content);
+  new ResizeObserver(resize).observe(el);
+  resize();
   (function loop() { requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); })();
 }
-function resize() { if (!host) return; const w = host.clientWidth || 600, h = host.clientHeight || 420; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
-
-const mat = (c, o = 1) => new THREE.MeshStandardMaterial({ color: c, transparent: o < 1, opacity: o, roughness: 0.8 });
-function box(x, y, z, w, h, d, m, shadow = true) {
-  const g = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); g.position.set(x + w / 2, y + h / 2, z + d / 2);
-  g.castShadow = shadow; g.receiveShadow = true; group.add(g); return g;
-}
-function outline(x, z, w, d, color, y = 0.03, dashed = false) {
-  const pts = [[x, z], [x + w, z], [x + w, z + d], [x, z + d], [x, z]].map(([a, b]) => new THREE.Vector3(a, y, b));
-  const geo = new THREE.BufferGeometry().setFromPoints(pts);
-  const l = new THREE.Line(geo, dashed ? new THREE.LineDashedMaterial({ color, dashSize: 0.6, gapSize: 0.4 }) : new THREE.LineBasicMaterial({ color }));
-  if (dashed) l.computeLineDistances(); group.add(l);
+function resize() {
+  if (!host) return;
+  const w = host.clientWidth || 640, h = host.clientHeight || 420;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
 }
 
-// res: engine 결과, opts.cutLevel: 이 층까지 표시(내부 배치 보이기)
+function mat(color, opacity, planes, rough = 0.72) {
+  return new THREE.MeshStandardMaterial({
+    color, roughness: rough, metalness: 0.04,
+    transparent: opacity < 1, opacity,
+    clippingPlanes: planes, clipShadows: true, side: THREE.FrontSide,
+  });
+}
+
 export function render3D(res, site, opts = {}) {
-  if (!group) return;
-  group.clear();
-  const S = res.site; const color = new THREE.Color(res.alt.color);
-  // 지면·도로
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), mat(0xdfe6e9)); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.position.set(S.W / 2, 0, S.D / 2); group.add(ground);
+  if (!content) return;
+  content.clear();
+  const depth = opts.basementDepth ?? 4;
+  const model = buildModel(res, site, { basementDepth: depth, excavMargin: opts.excavMargin ?? 1 });
+  const showSun = opts.sun !== false;
+  sun.castShadow = showSun;
+  sun.intensity = showSun ? 1.55 : 0.15;
+  hemi.intensity = showSun ? 1.05 : 1.45;
+  if (showSun) {
+    const hour = opts.sunHour ?? 15;
+    const az = ((hour - 12) / 6) * 1.1;
+    sun.position.set(Math.sin(az) * 46, 26 + Math.cos((hour - 12) / 7) * 18, Math.cos(az) * 38);
+  }
+  const cut = opts.section == null ? 1 : opts.section;
+  const planes = [];
+  if (cut < 0.985) {
+    const x = res.floors[0].plate.x + res.floors[0].plate.w * cut;
+    planes.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), x));
+  }
+  const S = res.site;
   const rw = site.roadWidth || 6;
-  box(-40, -0.02, -rw, S.W + 80, 0.03, rw, mat(0x7f8c8d), false);
-  box(0, 0, 0, S.W, 0.02, S.D, mat(0xc8e6c9), false);
-  outline(0, 0, S.W, S.D, 0x555555, 0.06);
-  outline(S.side, S.front, S.W - 2 * S.side, S.D - S.front - S.rear, 0xd35400, 0.08, true);
-  const cut = opts.cutLevel || 999;
-  for (const f of res.floors) {
-    if (f.level > cut) continue;
-    const p = f.plate; const showIn = f.level === cut && f.layout;
-    box(p.x, f.z, p.y, p.w, 0.2, p.h, mat(0xb0b7bd)); // 슬래브
-    if (f.level === 1) {
-      const share = res.alt.ground === "piloti" ? 0.12 : res.alt.ground === "lobby" ? 0.2 : 0.55; const uh = p.h * share;
-      box(p.x, 0.2, p.y + p.h - uh, p.w, f.h - 0.2, uh, mat(res.alt.ground === "retail" ? 0xf5cba7 : 0xd5dbdb, 0.92));
-      for (let i = 0; i < 4; i++) for (const cx of [p.x + 0.2, p.x + p.w - 0.6]) box(cx, 0.2, p.y + 0.2 + i * ((p.h - uh - 0.6) / 3), 0.4, f.h - 0.2, 0.4, mat(0x95a5a6));
-      const side = Math.sqrt(50.7); let x = p.x + 0.3;
-      for (let t = 0; t < res.parking.towers; t++) { box(x, 0, p.y + p.h - uh - side - 0.2, side, f.h + 0.2, side, mat(0x5dade2, 0.85)); x += side + 0.3; }
-      continue;
-    }
-    if (!f.layout) { box(p.x, f.z + 0.2, p.y, p.w, f.h - 0.2, p.h, mat(0xf5cba7, 0.9)); continue; }
-    const L = f.layout;
-    const H = f.h - 0.2;
-    const core = L.core; box(p.x + core.x, f.z + 0.2, p.y + core.y, core.w, showIn ? H : H, core.h, mat(0x7b7d7d));
-    L.units.forEach((u, i) => {
-      const shade = color.clone().offsetHSL(0, 0, (i % 2) * 0.06 - 0.03);
-      if (showIn) {
-        // 내부 보기: 낮은 벽 + 가구 블록 (욕실·주방·침대만)
-        const wallH = 1.1; const m = mat(shade);
-        box(p.x + u.x, f.z + 0.2, p.y + u.y, u.w, wallH, 0.1, m); box(p.x + u.x, f.z + 0.2, p.y + u.y + u.h - 0.1, u.w, wallH, 0.1, m);
-        box(p.x + u.x, f.z + 0.2, p.y + u.y, 0.1, wallH, u.h, m); box(p.x + u.x + u.w - 0.1, f.z + 0.2, p.y + u.y, 0.1, wallH, u.h, m);
-        const bw = Math.min(1.7, u.w * 0.5), bd = Math.min(2.3, u.h * 0.4);
-        const nearCorr = Math.abs(u.y + u.h - L.corridor.y) < 0.05; // 복도가 +y 쪽
-        const by = nearCorr ? u.y + u.h - bd : u.y;
-        box(p.x + u.x + 0.1, f.z + 0.2, p.y + by, bw, 2.2, bd, mat(0xd6eaf8, 0.8));
-        const bedY = nearCorr ? u.y + 0.3 : u.y + u.h - 2.3;
-        if (u.h > 4.5) box(p.x + u.x + (u.w - 1.6) / 2, f.z + 0.2, p.y + bedY, Math.min(1.6, u.w - 0.6), 0.5, 2.0, mat(0xfdfefe));
-        box(p.x + u.x + u.w - 0.7, f.z + 0.2, p.y + (nearCorr ? u.y + u.h - 2.7 : u.y + 0.9), 0.6, 0.9, 1.8, mat(0xa04000));
-      } else {
-        box(p.x + u.x + 0.05, f.z + 0.2, p.y + u.y + 0.05, u.w - 0.1, H, u.h - 0.1, mat(shade, 0.95));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), mat(0xe4ebe4, 1, planes, 1));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(S.W / 2, -0.04, S.D / 2);
+  ground.receiveShadow = true;
+  content.add(ground);
+  addBox(-8, -0.03, -rw, S.W + 16, 0.04, rw, mat(0x8b939c, 1, planes, 0.9), false);
+  addBox(0, 0, 0, S.W, 0.03, S.D, mat(0xd7ead6, 1, planes, 1), false);
+  outline(0, 0, S.W, S.D, 0x334155, 0.06);
+  outline(S.side, S.front, S.W - 2 * S.side, S.D - S.front - S.rear, 0xc2410c, 0.08, true);
+  for (const n of model.context.neighbors) {
+    addBox(n.x, 0, n.y, n.w, n.elev, n.h, mat(0xb7c0c8, 0.28, planes), false);
+  }
+  if (model.depth > 0) outline(model.excav.x, model.excav.y, model.excav.w, model.excav.h, 0x92400e, 0.05, true);
+  for (const pipe of model.pipes) {
+    const geo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(pipe.x1, -0.4, pipe.y1),
+      new THREE.Vector3(pipe.x2, -0.8, pipe.y2),
+    ]);
+    content.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: pipe.layer === "SEWER" ? 0x854d0e : 0x0369a1 })));
+  }
+  const explode = opts.explode || 0;
+  const solids = modelSolids(model, res).filter((s) => layerOn(s.layer, opts.disciplines));
+  const isolate = opts.isolate || 0;
+  for (const s of solids) {
+    if (isolate && s.floor !== isolate && s.floor !== 99 && s.layer !== "EXCAV") continue;
+    const color = s.layer === "UNIT" ? new THREE.Color(res.alt.color) : (COLOR[s.layer] ?? 0xcccccc);
+    const glass = s.layer === "WINDOW";
+    const faint = s.layer === "UNIT" || s.layer === "EXCAV" || s.layer === "PARK";
+    const opacity = glass ? 0.38 : s.layer === "EXCAV" ? 0.35 : faint ? 0.55 : 1;
+    const m = mat(color, opacity, planes, glass ? 0.15 : 0.78);
+    if (glass) { m.transparent = true; m.roughness = 0.08; m.metalness = 0.12; }
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, s.w), Math.max(0.05, s.h), Math.max(0.05, s.d)), m);
+    const gap = (s.floor === 0 ? -1 : s.floor === 99 ? res.floors.length : s.floor === -1 ? -1 : s.floor - 1) * explode;
+    mesh.position.set(s.x + s.w / 2, s.z + s.h / 2 + gap, s.y + s.d / 2);
+    if (s.ramp) mesh.rotation.x = -0.35;
+    mesh.castShadow = !glass && opacity > 0.7;
+    mesh.receiveShadow = true;
+    content.add(mesh);
+  }
+  if (opts.showRooms) {
+    const floors = isolate ? model.floors.filter((f) => f.level === isolate) : model.floors;
+    for (const f of floors) {
+      const gap = (f.level - 1) * explode;
+      for (const fu of f.furniture || []) {
+        const col = fu.name === "욕실" ? 0xd6eaf8 : fu.name === "주방" ? 0xc4a484 : 0xf8fafc;
+        addBox(fu.x, f.z + 0.28 + gap, fu.y, fu.w, fu.name === "침대" ? 0.45 : 0.9, fu.h, mat(col, 0.95, planes), true);
       }
-    });
-    const c = L.corridor; box(p.x + c.x, f.z + 0.2, p.y + c.y, c.w, showIn ? 0.05 : H * 0.98, c.h, mat(0xecf0f1, showIn ? 1 : 0.6));
+    }
   }
   if (site.heightLimit > 0 && opts.showLimit !== false) {
-    const lim = new THREE.Mesh(new THREE.PlaneGeometry(S.W, S.D), new THREE.MeshBasicMaterial({ color: 0xe74c3c, transparent: true, opacity: 0.12, side: THREE.DoubleSide }));
-    lim.rotation.x = -Math.PI / 2; lim.position.set(S.W / 2, site.heightLimit, S.D / 2); group.add(lim);
-    outline(0, 0, S.W, S.D, 0xe74c3c, site.heightLimit);
+    const lim = new THREE.Mesh(new THREE.PlaneGeometry(S.W + 2, S.D + 2), new THREE.MeshBasicMaterial({ color: 0xb91c1c, transparent: true, opacity: 0.13, side: THREE.DoubleSide, clippingPlanes: planes }));
+    lim.rotation.x = -Math.PI / 2;
+    lim.position.set(S.W / 2, site.heightLimit, S.D / 2);
+    content.add(lim);
   }
-  const top = res.height;
+  arrowNorth(S, site);
   if (!opts.keepCamera) {
-    const target = new THREE.Vector3(S.W / 2, Math.min(top, cut < 999 ? (res.floors.find((f) => f.level === cut)?.z || top) : top) / 2, S.D / 2);
+    const top = res.height;
+    const target = new THREE.Vector3(S.W / 2, Math.min(top, site.heightLimit || top) * 0.38, S.D / 2);
     controls.target.copy(target);
-    const dist = Math.max(S.W, S.D, top) * 1.9;
-    camera.position.set(target.x - dist * 0.75, target.y + dist * 0.8, target.z - dist * 0.9);
+    const dist = Math.max(S.W, S.D, top) * 1.85;
+    camera.position.set(target.x + dist * 0.15, target.y + dist * 0.72, target.z + dist * 0.95);
   }
+  controls.update();
+  renderer.render(scene, camera);
 }
+
+function addBox(x, y, z, w, h, d, m, shadow) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, w), Math.max(0.05, h), Math.max(0.05, d)), m);
+  mesh.position.set(x + w / 2, y + h / 2, z + d / 2);
+  mesh.castShadow = !!shadow;
+  mesh.receiveShadow = true;
+  content.add(mesh);
+  return mesh;
+}
+function outline(x, z, w, d, color, y = 0.05, dashed = false) {
+  const pts = [[x, z], [x + w, z], [x + w, z + d], [x, z + d], [x, z]].map(([a, b]) => new THREE.Vector3(a, y, b));
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  const l = new THREE.Line(geo, dashed ? new THREE.LineDashedMaterial({ color, dashSize: 0.55, gapSize: 0.35 }) : new THREE.LineBasicMaterial({ color }));
+  if (dashed) l.computeLineDistances();
+  content.add(l);
+}
+function arrowNorth(S, site) {
+  const x = S.W + 2.2, z = S.D * 0.2;
+  const pts = [new THREE.Vector3(x, 0.2, z), new THREE.Vector3(x, 0.2, z + 3.2)];
+  content.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x111827 })));
+  addBox(x - 0.15, 0.2, z + 2.7, 0.3, 0.05, 0.7, mat(0x111827, 1, []), false);
+}
+
 export function snapshot() { return renderer ? renderer.domElement.toDataURL("image/png") : null; }

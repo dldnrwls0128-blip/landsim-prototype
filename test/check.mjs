@@ -1,0 +1,56 @@
+import fs from "fs";
+import { evaluateAll } from "../js/engine.js";
+import { PRESETS } from "../js/presets.js";
+import { toDXF, toSVG, sheetPrimitives, encodeDxfText } from "../js/drawing.js";
+import { solve, metrics } from "../js/pf.js";
+import { toIFC } from "../js/ifc.js";
+import { buildZip } from "../js/zip.js";
+
+const p = PRESETS.dangsan;
+const site = {
+  address: p.address.v, area: p.area.v, zone: p.zone.v, frontage: p.frontage.v, roadWidth: p.roadWidth.v,
+  heightLimit: p.heightLimit.v, northIsRear: p.northIsRear.v, landPrice: 0, econ: {},
+};
+const all = evaluateAll(site);
+const hotel = all.find((r) => r.alt.id === "hotel");
+console.log("hotel floors", hotel.floorsAbove, "gfa", hotel.gfaTotal, "rooms", hotel.unitCount, "h", hotel.height, "fp", hotel.footprint);
+if (!(hotel.gfaTotal > 1000)) throw new Error("gfa");
+if (!(hotel.unitCount > 20)) throw new Error("rooms");
+
+for (const kind of ["plan", "site", "section", "basement", "roof"]) {
+  const idx = Math.max(0, hotel.floors.findIndex((f) => f.layout));
+  const prim = sheetPrimitives(hotel, site, kind, { floorIndex: idx, basementDepth: 4 });
+  const svg = toSVG(prim);
+  const dxf = toDXF(prim);
+  if (!svg.includes("<svg") || !dxf.includes("EOF")) throw new Error("sheet " + kind);
+  if (kind === "plan") {
+    if (!svg.includes("사업검토용")) throw new Error("stamp missing");
+    if (!dxf.includes("WALL") || !dxf.includes("WINDOW") || !dxf.includes("DOOR")) throw new Error("layers");
+    if (!dxf.includes(encodeDxfText("사업검토용"))) throw new Error("korean dxf");
+    const walls = prim.rects.filter((r) => r.layer === "WALL").length;
+    const doors = prim.openings ? 0 : prim.rects.filter((r) => r.layer === "DOOR").length;
+    console.log("plan walls", walls, "door rects", doors, "arcs", (prim.arcs || []).length, "circles", (prim.circles || []).length);
+    if (walls < 8) throw new Error("walls too few");
+  }
+  if (kind === "basement" && !dxf.includes("ELEC")) throw new Error("mep layer");
+  if (kind === "site" && !dxf.includes("EXCAV")) throw new Error("excav");
+  if (kind === "section" && !svg.includes("최고높이")) throw new Error("section limit");
+}
+
+const golden = JSON.parse(fs.readFileSync(new URL("./fixtures/golden_hotel_direct.json", import.meta.url)));
+const res = solve(golden.cfg);
+const m = metrics(golden.cfg, res);
+const near = (a, b, tol) => Math.abs(a - b) <= tol * Math.max(1, Math.abs(b));
+console.log("pf profit", m.profit, "irr", m.irr, "peak", m.peakFunding);
+if (!near(m.profit, golden.expect.profit, 0.002)) throw new Error("profit mismatch " + m.profit);
+if (!near(m.irr, golden.expect.irr, 0.002)) throw new Error("irr mismatch " + m.irr);
+if (!near(m.peakFunding, golden.expect.peak, 0.002)) throw new Error("peak mismatch");
+if (m.equityGap > 0.5 || m.debtEnd > 0.5) throw new Error("feasibility");
+
+const ifc = toIFC(hotel, site, { basementDepth: 4 });
+if (!ifc.includes("FILE_SCHEMA(('IFC4'))")) throw new Error("ifc schema");
+if (!ifc.includes("IFCSLAB")) throw new Error("ifc slab");
+if (!ifc.includes("\\X2\\")) throw new Error("ifc korean");
+const zip = buildZip([{ name: "요약.txt", data: "사업검토용 계획안 (설계도서 아님)" }, { name: "a.ifc", data: ifc }]);
+if (zip[0] !== 0x50 || zip[1] !== 0x4b) throw new Error("zip");
+console.log("ok", "alts", all.map((r) => r.alt.id + ":" + r.unitCount + "/" + Math.round(r.gfaTotal)).join(" "));

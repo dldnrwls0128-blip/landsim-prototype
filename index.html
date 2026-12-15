@@ -1,37 +1,27 @@
 <!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow,noarchive">
 <title>토지 사업성 시뮬레이터 (시범판)</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./style.css">
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js","three/addons/":"./vendor/three/addons/"}}</script>
-</head><body>
-<header><div><b>토지 사업성 시뮬레이터</b> <span class="small">시범판 · 지번 → 법규 → 대안 → 사업성 → 도면·3D·보고서</span></div><div class="lbl">사업검토용 계획안 (설계도서 아님)</div></header>
-<nav><button data-tab="site">① 대지</button><button data-tab="rules">② 법규 한도</button><button data-tab="cmp">③ 대안 비교</button><button data-tab="plan">④ 도면</button><button data-tab="3d">⑤ 3D</button><button data-tab="report">⑥ 보고서</button><button data-tab="actual">실제 건물 비교</button><button data-tab="api">데이터·키</button></nav>
-<main>
-<section class="tab" id="tab-site"><h2>대지 정보</h2>
-<p>프리셋 <select id="presetSel"></select> <span class="small">값마다 상태(도면 확인/공개자료 확인/가정/확인 필요)와 근거를 함께 관리합니다. 확인된 값을 고치면 '확인 필요'로 바뀝니다.</span></p>
-<div class="auto"><b>자동 조회(브이월드)</b> 키 <input id="vkey" placeholder="본인 브이월드 키" size="36"> 도메인 <input id="vdomain" placeholder="등록 도메인" size="22"> <button id="lookupBtn">지번 조회</button> <span id="lookupMsg" class="small">키가 없으면 수동 입력으로 진행합니다. 키는 이 브라우저에만 저장됩니다.</span></div>
-<div id="inputs"></div><div id="landnote"></div>
-<h3>가정 단가 (수정 가능)</h3><div id="econ"></div></section>
-<section class="tab" id="tab-rules" hidden><h2>법규 한도 (1차 규칙 엔진)</h2><div id="rules"></div><p class="small">규칙 값은 js/config.js에 데이터로 분리되어 있습니다. 지구단위계획·조례 개정·심의 조건은 반영되지 않습니다.</p></section>
-<section class="tab" id="tab-cmp" hidden><h2>대안 비교</h2><p class="small">행을 누르면 도면·3D·보고서가 그 대안으로 바뀝니다.</p><div id="compare"></div></section>
-<section class="tab" id="tab-plan" hidden><h2>층별 평면 <span id="planTitle" class="small"></span></h2>
-<p>층 <select id="floorSel"></select> <button id="dxfBtn">이 층 DXF</button> <button id="dxfAllBtn">전층 DXF</button> <button id="svgBtn">SVG 내려받기</button> <button id="planPdfBtn">PDF로 저장(인쇄)</button></p>
-<div id="plan" class="plan"></div></section>
-<section class="tab" id="tab-3d" hidden><h2>3D 매스·유닛 배치</h2><p>보기 <input type="range" id="cut" min="1" max="10" value="10"> <span id="cutLabel"></span> <span class="small">슬라이더를 내리면 그 층의 내부 배치(욕실·주방·침대)가 보입니다. 붉은 면 = 최고높이 제한.</span></p><div id="view3d"></div></section>
-<section class="tab" id="tab-report" hidden><h2>한 장 보고서</h2><p><button id="repPdfBtn">PDF로 저장(인쇄)</button></p><div id="report"></div></section>
-<section class="tab" id="tab-actual" hidden><h2>실제 건물과 비교 (검증용)</h2><div id="actual"></div></section>
-<section class="tab" id="tab-api" hidden><h2>데이터 출처와 필요한 키</h2>
-<table class="t"><tr><th>데이터</th><th>출처</th><th>키</th><th>현재</th></tr>
-<tr><td>주소→좌표, 연속지적(필지 형상·공시지가), 용도지역</td><td>브이월드 오픈API</td><td>브이월드 인증키(도메인 등록)</td><td>키 입력 시 브라우저에서 바로 조회(시험 기능)</td></tr>
-<tr><td>토지이용계획(지구단위·규제)</td><td>토지이음 / 브이월드 토지이용계획</td><td>브이월드 키</td><td>수동 입력</td></tr>
-<tr><td>토지·오피스텔·연립다세대 실거래가</td><td>국토교통부 실거래가 OpenAPI(공공데이터포털)</td><td>data.go.kr 서비스키</td><td>CORS 미지원 → 서버(프록시) 필요</td></tr>
-<tr><td>개별공시지가</td><td>공공데이터포털 / 브이월드</td><td>data.go.kr 또는 브이월드 키</td><td>수동 입력</td></tr>
-<tr><td>건축물대장(주변 사례)</td><td>건축HUB(공공데이터포털)</td><td>data.go.kr 서비스키</td><td>미연결</td></tr>
-</table><p class="small">키 없이 화면에 값을 채우지 않습니다. 다른 사이트의 화면이나 내장 키를 긁어 쓰지 않습니다.</p></section>
-</main>
-<footer class="small">landsim v0.1 (2026-12-15) · 사업검토용 계획안 (설계도서 아님) · 공사비·분양가·임대료·ADR은 가정값</footer>
-<div id="printPlan"></div>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <strong>토지 사업성 시뮬레이터</strong>
+    <span>시범판 · 지번에서 도면·3D·자금까지</span>
+  </div>
+  <div class="stamp">사업검토용 계획안 (설계도서 아님)</div>
+</header>
+<section id="dash" class="dash" aria-live="polite"></section>
+<nav id="steps" class="steps" aria-label="진행 단계"></nav>
+<main id="panel"></main>
+<div id="view3d" class="view3d parked"></div>
+<footer class="foot"></footer>
 <script type="module" src="./js/app.js"></script>
-</body></html>
+</body>
+</html>
