@@ -1,3 +1,4 @@
+import { FACADES } from "./facade.js";
 // 참고 모습. 세 장은 당산동2가 11-5 가족호텔용으로 만들어 둔 생성 이미지입니다. 실제 건물 사진이 아닙니다.
 export const LOOKS = [
   {
@@ -12,6 +13,7 @@ export const LOOKS = [
     frame: "#efe6d8",
     roof: "#8d4a38", base: "#d9d2c8", paper: "#fff8f3", sky: "#d7e6f4", sun: "#fff1d6",
     rough: 0.9, metal: 0.02,
+    facade: FACADES.brick,
   },
   {
     id: "stone",
@@ -25,6 +27,7 @@ export const LOOKS = [
     frame: "#2f3640",
     roof: "#c8c2b8", base: "#d8d2c8", paper: "#f7f6f3", sky: "#e6e8ea", sun: "#f4f7fb",
     rough: 0.82, metal: 0.03,
+    facade: FACADES.stone,
   },
   {
     id: "metal",
@@ -38,6 +41,7 @@ export const LOOKS = [
     frame: "#3a3128",
     roof: "#2a2622", base: "#5c4636", paper: "#f3f0eb", sky: "#f0d5c0", sun: "#ffc48a",
     rough: 0.4, metal: 0.62,
+    facade: FACADES.metal,
   },
 ];
 

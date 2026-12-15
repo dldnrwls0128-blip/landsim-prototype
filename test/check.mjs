@@ -7,6 +7,8 @@ import { configsFor } from "../js/pf_adapt.js";
 import { toIFC } from "../js/ifc.js";
 import { buildZip } from "../js/zip.js";
 import { stagePlan, moneyAt, solidVisible, DEFAULT_MONTHS } from "../js/buildsched.js";
+import { buildModel } from "../js/geom.js";
+import { FACADES } from "../js/facade.js";
 
 const p = PRESETS.dangsan;
 const site = {
@@ -53,6 +55,12 @@ const hm = metrics(hotelCfg.cfg, hop);
 const hy = operatingYear(hotelCfg.cfg, hop);
 const sumCash = hy.revenue - hy.opex - hy.fee - hy.tax - hy.interest - hy.principal;
 if (!near(sumCash, hy.cash, 0.0001)) throw new Error("waterfall " + sumCash + " vs " + hy.cash);
+const yearCost = hy.opex + hy.fee + hy.tax + hy.interest + hy.principal;
+if (!near(hy.revenue - yearCost, hy.cash, 0.0001)) throw new Error("trio " + (hy.revenue - yearCost) + " vs " + hy.cash);
+const faced = buildModel(hotel, { ...site, roadWidth: site.roadWidth }, { basementDepth: 0, facade: FACADES.brick });
+if (faced.floors.length !== hotel.floors.length) throw new Error("facade floors");
+if (!faced.floors.some((f) => (f.openings || []).some((op) => op.rows === 2))) throw new Error("window rows");
+if (!faced.floors.some((f) => f.facade && f.facade.canopy)) throw new Error("canopy flag");
 if (!(hy.noi > 0)) throw new Error("noi");
 console.log("ops cash", hy.cash.toFixed(1), "coc", hy.coc, "dscr", hy.dscr && hy.dscr.toFixed(2), "pay", hy.payback && hy.payback.toFixed(1), "be", hy.breakeven && (hy.breakeven * 100).toFixed(1), "dev", hm.totalCost.toFixed(0), "equity", hy.equityIn.toFixed(0), "refiBack", hy.equityBack.toFixed(0));
 if (m.equityGap > 0.5 || m.debtEnd > 0.5) throw new Error("feasibility");

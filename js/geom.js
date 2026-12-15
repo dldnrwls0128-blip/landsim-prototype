@@ -1,5 +1,6 @@
 // 계획 평면의 벽·개구부·설비 자리. 치수는 검토용 가정이며 법규 최소치가 아닙니다.
 import { MEP_PLAN } from "./config.js";
+import { facadeShell } from "./facade.js";
 
 const T_EXT = 0.2;
 const T_INT = 0.15;
@@ -205,7 +206,7 @@ function furniture(unit, corridor) {
   return items;
 }
 
-function buildTypical(res, f, curtain) {
+function buildTypical(res, f, curtain, facade) {
   const p = f.plate;
   const L = f.layout;
   const corr = absBox(p, L.corridor);
@@ -221,7 +222,11 @@ function buildTypical(res, f, curtain) {
     units.push(room);
   });
   let walls, openings;
-  if (curtain) {
+  if (facade) {
+    const fac = facadeShell(p, facade, false);
+    walls = fac.walls;
+    openings = fac.openings;
+  } else if (curtain) {
     const fac = curtainFacade(p);
     walls = fac.walls;
     openings = fac.openings;
@@ -234,10 +239,10 @@ function buildTypical(res, f, curtain) {
   openings = openings.concat(inner.openings);
   const furn = units.flatMap((u) => furniture(u, corr));
   const lines = rooms.filter((r) => r.kind === "stair").flatMap(stairLines);
-  return packFloor(f, rooms, walls, openings, furn, lines);
+  return packFloor(f, rooms, walls, openings, furn, lines, facade);
 }
 
-function buildOpenFloor(res, f, coreAbs, curtain) {
+function buildOpenFloor(res, f, coreAbs, curtain, facade) {
   const p = f.plate;
   const rooms = [];
   if (f.level === 1) {
@@ -268,7 +273,11 @@ function buildOpenFloor(res, f, coreAbs, curtain) {
   }
   let walls, openings;
   const storefront = f.level === 1 && res.alt.ground !== "piloti";
-  if (curtain || storefront) {
+  if (facade) {
+    const fac = facadeShell(p, facade, storefront);
+    walls = fac.walls;
+    openings = fac.openings;
+  } else if (curtain || storefront) {
     const fac = curtainFacade(p);
     walls = fac.walls;
     openings = fac.openings;
@@ -280,13 +289,13 @@ function buildOpenFloor(res, f, coreAbs, curtain) {
   walls = walls.concat(inner.walls);
   openings = openings.concat(inner.openings);
   const lines = rooms.filter((r) => r.kind === "stair").flatMap(stairLines);
-  return packFloor(f, rooms, walls, openings, [], lines);
+  return packFloor(f, rooms, walls, openings, [], lines, facade);
 }
 
-function packFloor(f, rooms, walls, openings, furniture, lines) {
+function packFloor(f, rooms, walls, openings, furniture, lines, facade) {
   return {
     level: f.level, name: f.name, z: f.z, h: f.h, kind: f.kind,
-    plate: f.plate, rooms, walls, openings, furniture, lines,
+    plate: f.plate, rooms, walls, openings, furniture, lines, facade: facade || null,
   };
 }
 
@@ -355,8 +364,9 @@ export function buildModel(res, site, opt = {}) {
   const depth = opt.basementDepth > 0 ? opt.basementDepth : 0;
   const margin = opt.excavMargin ?? MEP_PLAN.excavMargin;
   const curtain = res.alt.use === "숙박" || res.alt.id === "officetel";
+  const facade = opt.facade || null;
   const coreAbs = coreOnPlate(res);
-  const floors = res.floors.map((f) => (f.layout ? buildTypical(res, f, curtain) : buildOpenFloor(res, f, coreAbs, curtain)));
+  const floors = res.floors.map((f) => (f.layout ? buildTypical(res, f, curtain, facade) : buildOpenFloor(res, f, coreAbs, curtain, facade)));
   const basement = depth > 0 ? buildBasement(res, depth, margin) : null;
   const roof = buildRoof(res);
   const context = buildContext(res, site);
@@ -366,7 +376,7 @@ export function buildModel(res, site, opt = {}) {
   const pipes = [];
   if (sewage) pipes.push({ layer: "SEWER", x1: sewage.x + sewage.w / 2, y1: sewage.y, x2: sewage.x + sewage.w / 2, y2: -0.6, name: "오수 인입(가정)" });
   pipes.push({ layer: "STORM", x1: p.x + p.w * 0.35, y1: p.y, x2: p.x + p.w * 0.35, y2: -0.7, name: "우수 인입(가정)" });
-  return { floors, basement, roof, context, curtain, excav, pipes, margin, depth };
+  return { floors, basement, roof, context, curtain, excav, pipes, margin, depth, facade };
 }
 
 function sliceWall(wall, horiz, a, b) {
@@ -420,11 +430,20 @@ export function floorSolids(floor, res) {
         const head = Math.min(z0 + 2.1, z1 - 0.05);
         if (z1 - head > 0.05) solids.push({ name: "문 인방", layer: "WALL", x: op.x, y: op.y, z: head, w: op.w, d: op.h, h: z1 - head });
       } else if (op.kind === "window") {
-        const sillTop = Math.min(z0 + 0.85, z1);
-        const head = Math.min(z0 + 2.15, z1);
-        if (sillTop - z0 > 0.05) solids.push({ name: "창대", layer: "WALL", x: op.x, y: op.y, z: z0, w: op.w, d: op.h, h: sillTop - z0 });
-        if (z1 - head > 0.05) solids.push({ name: "창 인방", layer: "WALL", x: op.x, y: op.y, z: head, w: op.w, d: op.h, h: z1 - head });
-        solids.push({ name: "창", layer: "WINDOW", x: op.x, y: op.y, z: sillTop, w: op.w, d: op.h, h: Math.max(0.2, head - sillTop) });
+        const rows = Math.max(1, op.rows || 1);
+        const lobby = op.lobby;
+        const span = Math.max(0.3, z1 - z0);
+        const sill0 = lobby ? z0 + span * 0.08 : z0 + span * 0.22;
+        const head1 = lobby ? z0 + span * 0.92 : z0 + span * 0.82;
+        const band = (head1 - sill0) / rows;
+        const gap = Math.min(0.08, band * 0.18);
+        for (let i = 0; i < rows; i++) {
+          const zs = sill0 + i * band + (i ? gap / 2 : 0);
+          const zh = band - (rows > 1 ? gap : 0);
+          solids.push({ name: "창", layer: "WINDOW", x: op.x, y: op.y, z: zs, w: op.w, d: op.h, h: Math.max(0.15, zh) });
+        }
+        if (sill0 - z0 > 0.04) solids.push({ name: "창대", layer: "WALL", x: op.x, y: op.y, z: z0, w: op.w, d: op.h, h: sill0 - z0 });
+        if (z1 - head1 > 0.04) solids.push({ name: "창 인방", layer: "WALL", x: op.x, y: op.y, z: head1, w: op.w, d: op.h, h: z1 - head1 });
       } else if (op.kind === "curtain") {
         solids.push({ name: "커튼월", layer: "WINDOW", x: op.x, y: op.y, z: z0, w: op.w, d: op.h, h: wallH });
       }
@@ -434,6 +453,22 @@ export function floorSolids(floor, res) {
     const r = floor.ramp;
     solids.push({ name: r.name, layer: "RAMP", x: r.x, y: r.y, z: floor.z, w: r.w, d: r.h, h: 0.25, ramp: true, rise: floor.h });
   }
+  const fac = floor.facade;
+  if (fac) {
+    const p = floor.plate;
+    if (fac.band) solids.push({ name: "층 띠", layer: "ROOF", x: p.x - 0.06, y: p.y - 0.08, z: floor.z + floor.h - fac.band, w: p.w + 0.12, d: 0.12, h: fac.band });
+    if (floor.level === 1 && fac.canopy) {
+      solids.push({ name: "캐노피", layer: "WINDOW", x: p.x + 0.3, y: p.y - fac.canopy, z: floor.z + floor.h * 0.78, w: Math.max(0.8, p.w - 0.6), d: fac.canopy, h: 0.12 });
+      if (fac.door) solids.push({ name: "출입구", layer: "DOOR", x: p.x + p.w / 2 - 0.7, y: p.y - 0.05, z: floor.z + 0.05, w: 1.4, d: 0.08, h: Math.min(2.4, floor.h * 0.62) });
+    }
+    if (fac.louver && floor.level > 1) {
+      const n = Math.max(3, fac.cols + 1);
+      for (let i = 0; i < n; i++) {
+        const x = p.x + 0.3 + ((p.w - 0.6) * i) / Math.max(1, n - 1);
+        solids.push({ name: "루버", layer: "LOUVER", x, y: p.y - 0.16, z: floor.z + floor.h * 0.2, w: 0.08, d: 0.1, h: floor.h * 0.62 });
+      }
+    }
+  }
   return solids;
 }
 
@@ -442,9 +477,13 @@ export function modelSolids(model, res) {
   for (const f of model.floors) out.push(...floorSolids(f, res).map((s) => ({ ...s, floor: f.level })));
   if (model.basement) out.push(...floorSolids(model.basement, res).map((s) => ({ ...s, floor: 0 })));
   const roof = model.roof;
+  const para = model.facade?.parapet || 0.6;
   out.push({ name: "옥상 슬래브", layer: "ROOF", x: roof.plate.x, y: roof.plate.y, z: roof.z, w: roof.plate.w, d: roof.plate.h, h: 0.2, floor: 99 });
-  out.push({ name: "파라펫", layer: "ROOF", x: roof.plate.x, y: roof.plate.y, z: roof.z + 0.2, w: roof.plate.w, d: 0.15, h: 0.6, floor: 99 });
-  out.push({ name: "파라펫", layer: "ROOF", x: roof.plate.x, y: roof.plate.y + roof.plate.h - 0.15, z: roof.z + 0.2, w: roof.plate.w, d: 0.15, h: 0.6, floor: 99 });
+  out.push({ name: "파라펫", layer: "ROOF", x: roof.plate.x, y: roof.plate.y, z: roof.z + 0.2, w: roof.plate.w, d: 0.15, h: para, floor: 99 });
+  out.push({ name: "파라펫", layer: "ROOF", x: roof.plate.x, y: roof.plate.y + roof.plate.h - 0.15, z: roof.z + 0.2, w: roof.plate.w, d: 0.15, h: para, floor: 99 });
+  if (model.facade?.screen) {
+    out.push({ name: "설비 가림", layer: "ROOF", x: roof.plate.x + 0.4, y: roof.plate.y + 0.35, z: roof.z + 0.4, w: Math.min(4.2, roof.plate.w - 0.8), d: 0.12, h: 1.3, floor: 99 });
+  }
   for (const it of roof.items) out.push({ name: it.name, layer: it.layer, x: it.x, y: it.y, z: roof.z + 0.2, w: it.w, d: it.h, h: it.layer === "ODU" ? 0.9 : 1.6, floor: 99 });
   if (model.depth > 0) {
     const e = model.excav;

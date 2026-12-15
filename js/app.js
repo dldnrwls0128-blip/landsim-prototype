@@ -27,9 +27,10 @@ const badge = (s) => {
 };
 const tip = (t) => '<span class="tip" tabindex="0">?<span class="tipbox">' + esc(t) + "</span></span>";
 
-const STEPS = [
-  ["list", "필지"], ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "자금"], ["plan", "도면"], ["look", "모습"], ["air", "공기"], ["3d", "3D"], ["report", "보고"],
+const TABS = [
+  ["land", "땅"], ["sum", "결과"], ["view", "3D"], ["money", "돈"], ["report", "보고"],
 ];
+const STEPS = TABS;
 const HELP = {
   address: "지번까지 적으면 어떤 땅인지 구분됩니다.",
   area: "땅의 수평 면적입니다. 건폐율·용적률의 기준이 됩니다.",
@@ -50,7 +51,9 @@ const STATUS = ["확인됨(사용자 제공)", "도면 확인", "공개자료 �
 
 const qs = new URLSearchParams(location.search);
 const state = {
-  step: qs.get("tab") || "cmp",
+  step: qs.get("tab") || "sum",
+  more: false,
+  guide: 0,
   preset: qs.get("preset") || "dangsan",
   fields: {}, econ: {}, extra: "",
   selected: qs.get("alt") || "hotel",
@@ -236,7 +239,7 @@ function schedulePf() {
       state.pfAlt = state.pf.best.altId;
     }
     paintDash();
-    if (state.step === "money" || state.step === "cmp" || state.step === "report") paintPanel();
+    if (["money", "cmp", "report", "sum", "land", "view"].includes(state.step)) paintPanel();
   }, 40);
 }
 
@@ -292,7 +295,7 @@ async function mountRoad() {
 }
 function show3d(keep) {
   const host = $("#view3d");
-  const live = state.step === "3d" || state.step === "air" || (state.step === "look" && state.lookFlow >= 3);
+  const live = state.step === "3d" || state.step === "view" || state.step === "air" || (state.step === "look" && state.lookFlow >= 3);
   if (live) { host.classList.add("live"); host.classList.remove("parked"); const slot = $("#viewSlot"); if (slot && host.parentElement !== slot) slot.appendChild(host); }
   else { host.classList.add("parked"); host.classList.remove("live"); if (host.parentElement !== document.body) document.body.appendChild(host); }
   render3D(cur(), siteObj(), viewOpts(keep));
@@ -304,7 +307,7 @@ function paint() {
   if (host && host.parentElement !== document.body) document.body.appendChild(host);
   if (state.step === "report") show3d(false);
   paintPanel();
-  if (state.step === "3d" || state.step === "air" || (state.step === "look" && state.lookFlow >= 3)) { show3d(!!state.camLock); state.camLock = true; }
+  if (state.step === "3d" || state.step === "view" || state.step === "air" || (state.step === "look" && state.lookFlow >= 3)) { show3d(!!state.camLock); state.camLock = true; }
   if (state.step === "3d") mountRoad();
 }
 function paintFoot() { $(".foot").textContent = VERSION + " · " + LABEL + " · 공사비·분양가·임대료·금리·설비 배치는 근거가 적힌 것만 출처이고 나머지는 가정입니다."; }
@@ -349,7 +352,28 @@ function beText(ops) {
   return label + pct(ops.breakeven);
 }
 
+function yearTrio(o) {
+  const cost = o.opex + o.fee + o.tax + o.interest + o.principal;
+  return { revenue: o.revenue, cost, profit: o.cash };
+}
+function trioHtml(o) {
+  const t = yearTrio(o);
+  const max = Math.max(t.revenue, t.cost, Math.abs(t.profit), 1);
+  const cell = (k, v, s) => '<div><div class="k">' + k + '</div><div class="v">' + eokSigned(v) + '</div><div class="s">' + s + '</div><div class="track"><i style="width:' + Math.min(100, Math.abs(v) / max * 100) + '%"></i></div></div>';
+  return '<div class="trio">' + cell("매출", t.revenue, "1년") + cell("비용", t.cost, "1년") + cell("순이익", t.profit, "세전") + "</div>"
+    + '<p class="eq">매출 − 비용 = 순이익(세전) ' + badge("가정") + "</p>";
+}
+function heroPick() {
+  const best = state.pf && state.pf.best;
+  if (!state.userPicked && best) {
+    const r = state.results.find((x) => x.alt.id === best.altId) || cur();
+    return { r, row: opRow(best.altId), best: true };
+  }
+  const r = cur();
+  return { r, row: r ? opRow(r.alt.id) : null, best: !!(best && r && best.altId === r.alt.id) };
+}
 function paintDash() {
+  if (state.step === "sum") { $("#dash").innerHTML = ""; return; }
   const editing = document.activeElement && document.activeElement.id === "landEok";
   const caret = editing ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const r = cur();
@@ -360,9 +384,9 @@ function paintDash() {
   const prompt = example
     ? '<p class="prompt">매입가가 비어 있습니다. 숫자를 넣으면 바로 다시 계산합니다.</p>'
     : '<p class="note">' + (state.fields.landPrice.s === "확인됨(사용자 제공)" ? "사용자 제공 토지비입니다. 숫자를 바꾸면 다시 계산하고 상태는 가정으로 바뀝니다." : "넣은 매입가로 계산 중입니다.") + "</p>";
+  if (state.step !== "land" && state.step !== "site" && state.step !== "list") { $("#dash").innerHTML = ""; return; }
   $("#dash").innerHTML = '<div class="landbox"><div><div class="k">토지 매입가</div><div class="v"><input id="landEok" type="number" step="1" min="0" value="' + (Number.isFinite(landVal) ? landVal : "") + '"> 억 원 ' + badge(example ? "가정" : (state.fields.landPrice.s || "가정")) + "</div>" + prompt + "</div>"
-    + '<div class="note">이 돈은 사업비에 들어가고, 준공 후 남는 대출의 크기와 매년 손에 남는 돈을 바꿉니다.</div></div>'
-    + opsPanel(r, opsRow, best);
+    + '<div class="note">이 돈은 사업비에 들어갑니다. 결과 탭에서 매출·비용·순이익을 봅니다.</div></div>';
   if (editing) {
     const el = $("#landEok");
     if (el) { el.focus(); if (caret) el.setSelectionRange(caret[0], caret[1]); }
@@ -414,12 +438,20 @@ function opsPanel(r, row, best) {
 }
 function kpi(k, v, s, rec) { return '<article class="kpi' + (rec ? " rec" : "") + '"><div class="k">' + k + "</div><div class=\"v\">" + v + '</div><div class="s">' + s + "</div></article>"; }
 
+function tabOf(step) {
+  if (step === "land" || step === "site" || step === "list") return "land";
+  if (step === "view" || step === "3d" || step === "look" || step === "air") return "view";
+  if (step === "money") return "money";
+  if (step === "report") return "report";
+  return "sum";
+}
 function paintSteps() {
-  $("#steps").innerHTML = STEPS.map(([id, name], i) => '<button type="button" class="' + (state.step === id ? "on" : "") + '" data-act="step" data-step="' + id + '"><span class="n">' + (i + 1) + "</span> " + name + "</button>").join("");
+  const on = tabOf(state.step);
+  $("#steps").innerHTML = TABS.map(([id, name]) => '<button type="button" class="' + (on === id ? "on" : "") + '" data-act="step" data-step="' + id + '">' + name + "</button>").join("");
 }
 
 function paintPanel() {
-  const fn = { list: viewParcels, site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, look: viewLook, air: viewAir, "3d": view3d, report: viewReport }[state.step];
+  const fn = { land: viewLand, list: viewParcels, site: viewSite, sum: viewSum, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, look: viewLook, air: viewAir, view: viewEasy3d, "3d": view3d, report: viewReport }[state.step];
   $("#panel").innerHTML = fn();
   if (state.step === "plan") $("#sheet").innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), state.sheet, { floorIndex: state.floor - 1, basementDepth: +state.risk.depth || 0 })), null, { look: activeLook() });
   if (state.step === "look" && state.lookFlow >= 3) {
@@ -474,6 +506,69 @@ function viewParcels() {
     + '<h3>쓰는 자료</h3><table class="t"><tr><th>자료</th><th>주소</th><th>키</th><th>브라우저에서</th></tr>' + srcRows + '</table>';
 }
 
+const GUIDE = [
+  ["세 숫자만 보면 됩니다", "1년 매출, 1년 비용, 세금 내기 전 순이익입니다. 매출에서 비용을 빼면 순이익입니다."],
+  ["1위 안이 먼저 나옵니다", "매년 손에 남는 돈이 가장 큰 건물을 보여 줍니다. 다른 안과 땅값은 더보기에 있습니다."],
+  ["그림은 숫자를 바꾸지 않습니다", "3D에서 모습을 골라도 층수와 크기는 그대로입니다. 사업검토용 계획안이며 설계도서가 아닙니다."],
+];
+function viewSum() {
+  const seen = localStorage.getItem("landsim.guide.v1");
+  const guide = !seen && state.guide < 3
+    ? '<section class="guide"><p class="k">' + (state.guide + 1) + " / 3</p><h2>" + GUIDE[state.guide][0] + "</h2><p>" + GUIDE[state.guide][1] + '</p><button type="button" class="btn primary" id="guideNext">' + (state.guide === 2 ? "시작하기" : "다음") + "</button></section>"
+    : "";
+  const h = heroPick();
+  const r = h.r;
+  const row = h.row;
+  if (!r || !row || !row.ops) {
+    return guide + '<h2>결과를 계산하는 중</h2><p class="lead">' + LABEL + '.</p><button type="button" class="btn primary" data-act="step" data-step="land">땅부터 보기</button>';
+  }
+  const o = row.ops;
+  const line = o.cash >= 0
+    ? "안정된 해에 세금 내기 전 약 " + eokSigned(o.cash) + "이 매년 남습니다."
+    : "안정된 해에도 세금 내기 전 약 " + eokSigned(Math.abs(o.cash)) + "이 매년 빠져나갑니다.";
+  const more = state.more ? moreBlock(r, row, o) : "";
+  return guide + '<section class="hero"><p class="k">' + (h.best ? "1위" : "고른 안") + "</p><h2>" + esc(r.alt.name) + "</h2><p class=\"sentence\">" + line + "</p>"
+    + trioHtml(o)
+    + '<button type="button" class="btn" id="toggleMore">' + (state.more ? "접기" : "더보기") + "</button>"
+    + more + "</section>"
+    + '<div class="row"><button type="button" class="btn primary" data-act="step" data-step="view">다음 · 3D 보기</button></div>';
+}
+function moreBlock(r, row, o) {
+  const lines = [
+    ["운영비", o.opex], ["위탁·수수료", o.fee], ["재산세 등", o.tax], ["이자", o.interest], ["원금 상환", o.principal],
+  ];
+  const cards = state.results.map((x) => {
+    const op = opRow(x.alt.id);
+    if (!op) return "";
+    const on = x.alt.id === r.alt.id ? " on" : "";
+    return '<button type="button" class="card' + on + '" data-act="alt" data-alt="' + x.alt.id + '"><b>' + esc(x.alt.name) + "</b>" + trioHtml(op.ops) + "</button>";
+  }).join("");
+  return '<div class="more">'
+    + '<h3>비용 내역 ' + badge("가정") + "</h3><table class=\"t\"><tr><th>항목</th><th>1년</th></tr>"
+    + lines.map(([n, v]) => "<tr><td>" + n + "</td><td>" + eokSigned(v) + "</td></tr>").join("")
+    + "<tr><th>비용 합</th><th>" + eokSigned(yearTrio(o).cost) + "</th></tr></table>"
+    + '<p class="note">순이익은 세전입니다. 재산세·보험은 넣은 값이 없어 0입니다. ' + badge("확인 필요") + "</p>"
+    + '<p class="mini"><b>총사업비</b> ' + eokM(row.m.totalCost) + " · <b>내 돈</b> " + eokM(o.equityIn) + " · <b>투자금 대비 연 수익률(CoC)</b> " + cocText(o) + "</p>"
+    + '<p class="mini">대출 상환 여력(DSCR) ' + (o.dscr == null ? "—" : o.dscr.toFixed(2)) + " · 손익분기 가동률(BEP) " + beText(o) + "</p>"
+    + "<h3>다른 안</h3><div class=\"cards\">" + cards + "</div>"
+    + '<div class="row"><button type="button" class="btn" data-act="step" data-step="rules">법규 자세히</button><button type="button" class="btn" data-act="step" data-step="money">자금표 자세히</button><button type="button" class="btn" data-act="step" data-step="plan">도면</button><button type="button" class="btn" data-act="step" data-step="air">공사 단계</button></div>'
+    + "</div>";
+}
+function viewLand() {
+  return '<h2>땅 고르기</h2><p class="lead">' + LABEL + ". 주소와 크기만 확인한 뒤 결과를 봅니다.</p>"
+    + '<div class="row"><button type="button" class="btn primary" data-act="step" data-step="sum">다음 · 결과 보기</button></div>'
+    + "<details open><summary>더보기 · 대지 숫자</summary>" + viewSite() + "</details>"
+    + '<details><summary>더보기 · 필지 목록</summary>' + viewParcels() + "</details>";
+}
+function viewEasy3d() {
+  const cards = LOOKS.map((look) => '<button type="button" class="look-card' + (state.lookId === look.id && state.lookOn ? " on" : "") + '" data-act="pick-look" data-id="' + look.id + '"><img alt="생성된 참고 이미지 ' + esc(look.name) + '" src="' + look.image + '"><b>' + esc(look.name) + "</b></button>").join("");
+  return '<h2>3D로 보기</h2><p class="lead">' + LABEL + ". 그림을 고르면 창 나누기, 1층, 띠, 재료가 모형에 들어갑니다. 층수와 크기는 그대로입니다.</p>"
+    + '<div class="look-grid">' + cards + "</div>"
+    + '<div id="viewSlot"></div>'
+    + '<div class="row"><button type="button" class="btn primary" data-act="compare-look">다음 · 그림과 비교</button></div>'
+    + '<details><summary>더보기 · 돌리기, 설비, 공사 단계</summary><p class="note">한 손가락으로 돌리고 두 손가락으로 확대합니다.</p>'
+    + '<div class="row"><button type="button" class="btn" data-act="step" data-step="3d">조작 화면</button><button type="button" class="btn" data-act="step" data-step="air">공사 단계</button></div></details>';
+}
 function viewSite() {
   const rows = FIELDS.map(([k, label, type]) => {
     const f = state.fields[k];
@@ -537,18 +632,19 @@ function viewCmp() {
     const cash = op ? op.ops.cash : null;
     const simpleLand = "단순계산 최대 토지가(금융비 제외) " + eok(r.residual) + " " + tip("땅값 없이, 목표 이익 10%만 남기고 역산한 금액입니다. 대출 이자와 수수료는 빼지 않았습니다. 위 칸의 매년 남는 돈과는 다른 계산입니다.");
     return '<button type="button" class="card' + (on ? " on" : "") + '" data-act="alt" data-alt="' + r.alt.id + '"><div class="nm"><span><i class="sw" style="background:' + r.alt.color + '"></i>' + esc(r.alt.name) + "</span>" + (best && best.altId === r.alt.id ? "추천" : "") + "</div>"
-      + '<div class="metrics"><span>매년 남는 돈</span><b>' + (op ? eokSigned(cash) : "운영 가정 없음") + "</b>"
-      + "<span>연 수익률</span><b>" + (op ? cocText(op.ops) : "운영 가정 없음") + "</b>"
-      + "<span>DSCR</span><b>" + (op && op.ops.dscr != null ? op.ops.dscr.toFixed(2) : "—") + "</b>"
+      + (op ? trioHtml(op.ops) : "<p>운영 가정 없음</p>")
+      + "<details><summary>더보기</summary>"
+      + '<div class="metrics"><span>투자금 대비 연 수익률(CoC)</span><b>' + (op ? cocText(op.ops) : "—") + "</b>"
+      + "<span>대출 상환 여력(DSCR)</span><b>" + (op && op.ops.dscr != null ? op.ops.dscr.toFixed(2) : "—") + "</b>"
       + "<span>회수</span><b>" + (op ? payText(op.ops) : "—") + "</b>"
-      + "<span>" + (op && op.ops.model === "rental" ? "손익분기 임대율" : "손익분기 가동률") + "</span><b>" + (op ? beText(op.ops) : "—") + "</b>"
+      + "<span>손익분기 가동률(BEP)</span><b>" + (op ? beText(op.ops) : "—") + "</b>"
       + "<span>층·규모</span><b>" + r.floorsAbove + "층 · " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + "</b></div>"
       + (op ? '<div class="bar"><span style="width:' + (Math.abs(cash) / max * 100) + "%;background:" + (cash < 0 ? "#b91c1c" : r.alt.color) + '"></span></div>' : "")
       + '<div class="note">' + (op ? esc(op.label) + " · 위 요약과 같은 계산" : "임대료를 넣으면 매년 남는 돈을 계산합니다") + "</div>"
-      + '<div class="note">참고 · ' + (sale ? "분양 " + eokM(sale.m.profit) : "분양 없음") + (exit ? " · " + FINANCE.holdYears + "년 뒤 매각 " + eokM(exit.m.profit) : "") + "<br>" + simpleLand + "</div></button>";
+      + '<div class="note">참고 · ' + (sale ? "분양 " + eokM(sale.m.profit) : "분양 없음") + (exit ? " · " + FINANCE.holdYears + "년 뒤 매각 " + eokM(exit.m.profit) : "") + "<br>" + simpleLand + "</div></details></button>";
   }).join("");
   const cost = cur() ? costTable(cur()) : "";
-  return '<h2>운영하면 매년 얼마가 남나</h2><p class="lead">카드의 매년 남는 돈은 위 칸과 같은 계산입니다. 분양과 몇 년 뒤 매각은 참고입니다.</p><div class="cards">' + cards + "</div><h3>고른 안의 공사비 나누기</h3>" + cost;
+  return '<h2>매출 · 비용 · 순이익</h2><p class="lead">' + LABEL + '. 카드의 세 숫자는 결과 화면과 같은 계산이고, 순이익은 세전입니다. 나머지 숫자는 더보기입니다.</p><div class="cards">' + cards + '</div><details><summary>더보기 · 공사비 나누기</summary>' + cost + "</details>";
 }
 
 function costTable(r) {
@@ -616,7 +712,9 @@ function viewMoney() {
   }).join("");
   const all = (state.pf?.rows || []).filter((x) => x.m).slice().sort((a, b) => b.m.profit - a.m.profit).slice(0, 8);
   const chart = moneyChart();
-  return '<h2>운영이 기본, 분양·매각은 참고</h2><p class="lead">별표는 매년 손에 남는 돈이 가장 큰 직접 운영입니다. 분양과 운영 후 매각 줄은 비교용입니다. 토지가는 맨 위 칸과 같습니다. ' + (landIsExample() ? badge("가정") + " 가정값 80억." : "매입가 " + eok(state.fields.landPrice.v) + ".") + "</p>"
+  const hop = opRow(r.alt.id);
+  const lead = hop && hop.ops ? trioHtml(hop.ops) : "";
+  return '<h2>' + esc(r.alt.name) + '</h2>' + lead + '<details><summary>더보기 · 자금표</summary><p class="lead">별표는 매년 손에 남는 돈이 가장 큰 직접 운영입니다. 분양과 운영 후 매각 줄은 비교용입니다. 순이익 칸은 세전입니다. ' + (landIsExample() ? badge("가정") + " 가정값 80억." : "매입가 " + eok(state.fields.landPrice.v) + ".") + "</p>"
     + '<div class="row">분양률 <input id="srate" type="number" step="0.05" min="0" max="1" value="' + state.salesRate + '" style="width:80px"> ' + badge("가정")
     + ' 직영 고정비(백만원/월) <input id="fstay" type="number" value="' + state.fixedStay + '" style="width:80px"> ' + badge("가정")
     + ' 오피스텔 월세(원) <input id="otRent" type="number" value="' + (state.rentExtra.officetel || 0) + '" style="width:110px"> ' + badge("추정") + tip("서울 오피스텔 전용 40㎡ 이하 평균 월세 81.2만원(2026-09, 한국부동산원 인용)에 0.8을 곱한 초기값입니다. 영등포구 실거래가 아닙니다.") + "</div>"
@@ -631,7 +729,7 @@ function viewMoney() {
     + '<details><summary>민감도와 손익 하한</summary><p class="note">분양률 또는 점유율 3단 × 금리 3단, 공기 0·3·6개월입니다. 전체를 누르면 몇 초 걸릴 수 있습니다.</p><button type="button" class="btn" id="sensBtn">민감도 계산</button><div id="sensBox">' + sensHtml() + "</div></details>"
     + '<details><summary>금융 가정과 근거</summary><p class="note">' + esc(PF_DEFAULTS.note) + "</p><ul class='links'>" + PF_DEFAULTS.sources.map((s) => "<li><a href='" + s.url + "' target='_blank' rel='noopener'>" + esc(s.label) + "</a> " + badge(s.status) + "</li>").join("") + "</ul>"
     + "<p class='note'>중도금은 공정 30% 이후 나누는 규칙을 기본으로 두었습니다. 주택이 아닌 건물에는 그대로 적용되지 않을 수 있어 확인 필요합니다. 설계비 4%+감리 2%는 config의 설계·감리 6%를 나눈 값입니다. 공사기간은 " + FINANCE.buildYears * 12 + "개월(config 공사기간)입니다.</p></details>"
-    + '<div class="row"><button type="button" class="btn" id="cfCsv">선택 안 현금흐름 CSV</button></div>';
+    + '<div class="row"><button type="button" class="btn" id="cfCsv">선택 안 현금흐름 CSV</button></div></details>';
 }
 
 function moneyChart() {
@@ -792,7 +890,9 @@ function viewLook() {
     const diffs = [
       "층수 " + r.floorsAbove + "층, 높이 " + n1(r.height) + "m, 바닥 " + n1(r.footprint) + "㎡, " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + " 는 1단계 기준 그대로입니다.",
       floorLine,
-      "외벽 결, 창틀 톤, 빛의 분위기는 고른 그림을 따릅니다. 창 개수와 실 배치는 기준 모형 그대로입니다.",
+      "외벽 결, 창틀, 1층 유리, 캐노피, 층 띠, 파라펫은 고른 그림의 형태로 넣었습니다. 층수 " + r.floorsAbove + "층, 높이 " + n1(r.height) + "m, 바닥 " + n1(r.footprint) + "㎡, " + r.unitCount + "실은 기준 그대로입니다.",
+      look && look.facade ? "반영: " + look.facade.applied.join(", ") + "." : "",
+      look && look.facade ? "반영하지 않음: " + look.facade.skipped.join(", ") + "." : "",
       "그림 속 이웃 건물, 나무, 도로, 실내 가구는 넣지 않았습니다.",
       state.basisMode === "sampleDrawing" ? "샘플 도면의 10층·53실과 이 모형의 " + r.floorsAbove + "층·" + r.unitCount + "실이 다릅니다. 만든 결과물은 계산 쪽을 유지합니다." : "",
     ].filter(Boolean);
@@ -1022,10 +1122,22 @@ document.addEventListener("click", (e) => {
     paint();
   }
   if (act === "build-go") { state.buildAt = +t.dataset.at; state.camLock = true; paint(); }
+  if (act === "compare-look") {
+    state.basisOk = true;
+    state.lookOn = true;
+    if (!state.lookId) state.lookId = "brick";
+    state.lookFlow = 4;
+    state.step = "look";
+    state.camLock = false;
+    paint();
+  }
   if (act === "pick-look") {
     state.lookId = t.dataset.id;
     state.lookCustom = null;
-    if (state.step === "look") paintPanel();
+    state.lookOn = true;
+    state.camLock = false;
+    if (state.step === "view" || state.step === "3d") { paint(); }
+    else if (state.step === "look") paintPanel();
   }
   if (act === "use-parcel") openParcel(t.dataset.id);
   if (act === "drop-parcel") {
@@ -1139,6 +1251,12 @@ document.addEventListener("click", (e) => {
   if (id === "lookupBtn") doLookup();
   if (id === "refreshParcels") refreshParcels();
   if (id === "loadSurround") loadContext();
+  if (id === "guideNext") {
+    state.guide += 1;
+    if (state.guide >= 3) localStorage.setItem("landsim.guide.v1", "1");
+    paint();
+  }
+  if (id === "toggleMore") { state.more = !state.more; paint(); }
   if (id === "basisNext") { state.basisOk = true; state.lookFlow = 2; paint(); }
   if (id === "lookNext") { state.lookOn = true; state.lookFlow = 3; state.camLock = false; paint(); }
   if (id === "toCompare") { state.lookFlow = 4; state.camLock = false; paint(); }
