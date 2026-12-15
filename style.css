@@ -20,7 +20,7 @@ button { cursor: pointer; }
 .brand { display: flex; flex-direction: column; gap: 2px; }
 .brand span { color: #c5d2e0; font-size: 12px; }
 .stamp { background: var(--stamp); color: #fff; border-radius: 4px; padding: 4px 8px; font-size: 12px; font-weight: 700; letter-spacing: -.01em; }
-.dash { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 12px 16px 0; }
+.dash { display: grid; gap: 8px; padding: 12px 16px 0; }
 .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); min-width: 0; }
 .kpi .k { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
 .kpi .v { font-size: 20px; font-weight: 750; margin-top: 2px; letter-spacing: -.02em; }
@@ -87,9 +87,26 @@ details summary { cursor: pointer; font-weight: 700; }
 .tl .st { min-width: 92px; }
 .tl .st .b { height: 8px; background: var(--accent); border-radius: 99px; margin: 4px 4px 0 0; }
 .tl .st span { display: block; font-size: 11px; color: var(--muted); }
+.landbox { background: #fff; border: 1px solid #e7c48a; border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
+.landbox .k { color: var(--muted); font-size: 12px; }
+.landbox .v { font-size: 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.landbox input { font-size: 28px; font-weight: 800; width: 120px; padding: 4px 8px; border: 1px solid #cfd8e3; border-radius: 8px; }
+.landbox .prompt { margin: 6px 0 0; color: var(--need); font-weight: 750; }
+.ops { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px; box-shadow: var(--shadow); }
+.ops h2 { margin: 0; }
+.sentence { font-size: 18px; font-weight: 800; margin: 6px 0; }
+.mini { color: var(--muted); font-size: 13px; }
+.wf { display: grid; gap: 3px; margin-top: 8px; }
+.wf .r { display: grid; grid-template-columns: 108px 84px 1fr; gap: 6px 8px; align-items: center; font-size: 13px; }
+.wf .r em { grid-column: 2 / -1; color: var(--muted); font-style: normal; font-size: 11px; }
+.wf .tot { font-weight: 800; border-top: 1px solid var(--line); padding-top: 4px; }
+.track { height: 10px; background: #eef2f6; border-radius: 99px; overflow: hidden; }
+.track i { display: block; height: 100%; }
+.kpis4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.devsum { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 10px; font-size: 13px; }
 @media (max-width: 900px) {
-  .dash { grid-template-columns: 1fr 1fr; }
-  .dash .kpi:first-child { grid-column: 1 / -1; }
+  .kpis4 { grid-template-columns: 1fr 1fr; }
+  .landbox input { font-size: 22px; }
   .cards, .grid2, .field { grid-template-columns: 1fr; }
   .kpi .v { font-size: 18px; }
   .view3d.live { height: 62vh; }

@@ -528,6 +528,98 @@ export function metrics(cfg, res) {
   };
 }
 
+// 안정화된 해의 운영현금. 매각 차익은 넣지 않는다.
+// 재산세·보험은 입력에 없으면 0이고, 호출하는 쪽에서 확인 필요로 표시한다.
+export function operatingYear(cfg, res) {
+  if (!cfg || cfg.meta.mode !== "operate" || !cfg.operations) return null;
+  const O = cfg.operations;
+  const sc = res.sc;
+  const start = sc.m_refi != null ? sc.m_refi + 1 : sc.m_open;
+  const slice = res.rows.filter((r) => r.month >= start && r.month < start + 12);
+  const interest = slice.reduce((s, r) => s + (r["int:refi"] || 0) + (r["int:senior"] || 0) + (r["int:mezz"] || 0) + (r["int:junior"] || 0), 0);
+  const principal = slice.reduce((s, r) => s + (r.amort_principal || 0), 0);
+  const at = annualAt(O, O.occupancy_stabilized, 1);
+  const tax = 0;
+  const noi = at.noi - tax;
+  const cash = noi - interest - principal;
+  const ds = interest + principal;
+  let eqIn = 0, eqOut = 0, refiBack = 0, refiExtra = 0;
+  for (const r of res.rows) {
+    if (sc.m_refi != null && r.month > sc.m_refi) break;
+    eqIn += r.eq_contrib || 0;
+    eqOut += r.eq_dist || 0;
+    if (r.month === sc.m_refi) { refiBack += r.eq_dist || 0; refiExtra += r["draw:equity_gap"] || 0; }
+  }
+  const netEquity = eqIn - eqOut;
+  const be = breakevenOcc(O, ds);
+  return {
+    revenue: at.annRev,
+    opex: at.opex,
+    variable: at.variable,
+    fixed: at.fixed,
+    ffe: at.ffe,
+    fee: at.fee,
+    mgmt: at.mgmt,
+    incentive: at.incentive,
+    tax,
+    noi,
+    interest,
+    principal,
+    cash,
+    dscr: ds > 1 ? noi / ds : null,
+    equityIn: eqIn,
+    equityBack: refiBack,
+    equityExtra: refiExtra,
+    netEquity,
+    coc: netEquity > 1 ? cash / netEquity : null,
+    payback: cash > 1 && netEquity > 1 ? netEquity / cash : null,
+    breakeven: be,
+    model: O.model === "rental" ? "rental" : "hotel",
+    occupancy: O.model === "rental" ? null : O.occupancy_stabilized,
+    rentOcc: O.model === "rental" && O.components && O.components[0] ? O.components[0].occupancy_stabilized : null,
+  };
+}
+
+function annualAt(O, hotelOcc, rentScale) {
+  let rvM = 0;
+  if (O.model === "rental") {
+    for (const c of O.components || []) {
+      const occ = Math.min(Math.max(c.occupancy_stabilized, 0) * rentScale, 1);
+      rvM += c.qty * c.rent_per_month * occ;
+    }
+    rvM *= 1 + g(O, "ancillary_rev_pct");
+  } else {
+    const occ = Math.min(Math.max(hotelOcc, 0), 1);
+    rvM = O.rooms * O.adr * occ * 365 / 12 * (1 + g(O, "ancillary_rev_pct"));
+  }
+  const annRev = rvM * 12;
+  const variable = annRev * g(O, "variable_opex_pct");
+  const fixed = g(O, "fixed_opex_monthly") * 12;
+  const mgmt = annRev * g(O, "mgmt_fee_pct");
+  const ffe = annRev * g(O, "ffe_reserve_pct");
+  const gop = annRev * (1 - g(O, "variable_opex_pct")) - fixed;
+  const incentive = g(O, "incentive_fee_pct_gop") * Math.max(gop, 0);
+  return { annRev, variable, fixed, ffe, opex: variable + fixed + ffe, mgmt, incentive, fee: mgmt + incentive, noi: annRev - (variable + fixed + ffe) - (mgmt + incentive) };
+}
+
+function breakevenOcc(O, ds) {
+  const noiAt = (x) => (O.model === "rental" ? annualAt(O, 0, x).noi : annualAt(O, x, 1).noi);
+  const max = O.model === "rental" ? 1 / Math.max(0.05, ...((O.components || []).map((c) => c.occupancy_stabilized || 0.05))) : 1;
+  if (noiAt(1e-6) >= ds) return 0;
+  if (noiAt(max) < ds) return null;
+  let lo = 0, hi = max;
+  for (let i = 0; i < 28; i++) {
+    const mid = (lo + hi) / 2;
+    if (noiAt(mid) >= ds) hi = mid;
+    else lo = mid;
+  }
+  if (O.model === "rental") {
+    const base = (O.components && O.components[0] && O.components[0].occupancy_stabilized) || 1;
+    return Math.min(1, base * hi);
+  }
+  return hi;
+}
+
 function withParam(cfg, path, value) {
   const c = clone(cfg);
   let d = c;

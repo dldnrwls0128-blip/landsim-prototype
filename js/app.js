@@ -5,7 +5,7 @@ import { PRESETS, ACTUAL_HOTEL } from "./presets.js";
 import { init3D, render3D, snapshot } from "./view3d.js";
 import { lookupVworld } from "./lookup.js";
 import { splitCost, civilQuantities, indexFactor } from "./cost.js";
-import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel } from "./pf.js";
+import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel, operatingYear } from "./pf.js";
 import { configsFor, blendedAdr, weeklyAdr } from "./pf_adapt.js";
 import { toIFC } from "./ifc.js";
 import { buildZip } from "./zip.js";
@@ -160,17 +160,22 @@ function schedulePf() {
         try {
           const res = solve(st.cfg);
           const m = metrics(st.cfg, res);
-          rows.push({ altId: st.altId, altName: st.altName, sid: st.sid, label: st.label, eligible: true, terminal: st.terminal, eligibleNote: st.eligibleNote, m, sc: res.sc });
+          const ops = operatingYear(st.cfg, res);
+          rows.push({ altId: st.altId, altName: st.altName, sid: st.sid, label: st.label, eligible: true, terminal: st.terminal, eligibleNote: st.eligibleNote, m, sc: res.sc, ops });
         } catch (err) {
           rows.push({ altId: st.altId, altName: st.altName, sid: st.sid, label: st.label, eligible: false, eligibleNote: err.message, skip: true });
         }
       }
     }
-    const eligible = rows.filter((r) => r.m);
-    const byProfit = eligible.slice().sort((a, b) => b.m.profit - a.m.profit);
-    const feasible = byProfit.filter((r) => r.m.equityGap <= 0.5 && r.m.debtEnd <= 0.5);
-    state.pf = { rows, best: byProfit[0] || null, stable: feasible[0] || null, land, example: landIsExample() };
-    if (!state.pfAlt && state.pf.best) { state.pfAlt = state.pf.best.altId; state.strategy = state.pf.best.sid; }
+    const operate = rows.filter((r) => r.ops && (r.sid === "operate_direct" || r.sid === "operate_managed"));
+    const direct = operate.filter((r) => r.sid === "operate_direct");
+    const ranked = (direct.length ? direct : operate).slice().sort((a, b) => b.ops.cash - a.ops.cash);
+    state.pf = { rows, best: ranked[0] || null, land, example: landIsExample() };
+    if (!state.userPicked && state.pf.best) {
+      state.selected = state.pf.best.altId;
+      state.strategy = state.pf.best.sid;
+      state.pfAlt = state.pf.best.altId;
+    }
     paintDash();
     if (state.step === "money" || state.step === "cmp" || state.step === "report") paintPanel();
   }, 40);
@@ -198,27 +203,108 @@ function paint() {
 }
 function paintFoot() { $(".foot").textContent = VERSION + " · " + LABEL + " · 공사비·분양가·임대료·금리·설비 배치는 근거가 적힌 것만 출처이고 나머지는 가정입니다."; }
 
+function landEokShown() {
+  if (+state.fields.landPrice.v > 0) return state.fields.landPrice.v / 1e8;
+  return (state.exampleLandMillion || 0) / 100;
+}
+function opRow(altId, sid) {
+  const rows = (state.pf && state.pf.rows) || [];
+  return rows.find((x) => x.altId === altId && x.sid === (sid || "operate_direct") && x.ops)
+    || rows.find((x) => x.altId === altId && x.sid === "operate_managed" && x.ops)
+    || null;
+}
+function refRow(altId, sid) {
+  return ((state.pf && state.pf.rows) || []).find((x) => x.altId === altId && x.sid === sid && x.m) || null;
+}
+function eokSigned(million) {
+  const v = million / 100;
+  const abs = Math.abs(v).toLocaleString("ko-KR", { maximumFractionDigits: 1 });
+  if (v >= 0.05) return abs + "억";
+  if (v <= -0.05) return "-" + abs + "억";
+  return "0억";
+}
+function payText(ops) {
+  if (!ops) return "—";
+  if (ops.cash <= 1) return "매년 적자라 회수 안 됨";
+  if (!(ops.netEquity > 1)) return "리파이로 투자금이 이미 돌아옴";
+  if (ops.payback == null) return "—";
+  return "약 " + ops.payback.toFixed(1) + "년";
+}
+function cocText(ops) {
+  if (!ops) return "—";
+  if (!(ops.netEquity > 1)) return "투자금이 이미 회수됨";
+  if (ops.cash <= 1) return "적자라 수익률 없음";
+  return pct(ops.coc);
+}
+function beText(ops) {
+  if (!ops) return "—";
+  if (ops.breakeven == null) return ops.model === "rental" ? "임대율 100%로도 상환을 못 덮음" : "가동률 100%로도 상환을 못 덮음";
+  const label = ops.model === "rental" ? "임대율 " : "가동률 ";
+  return label + pct(ops.breakeven);
+}
+
 function paintDash() {
-  const bestE = engineBest();
-  const pf = state.pf && state.pf.best;
-  const rec = pf ? state.results.find((r) => r.alt.id === pf.altId) : bestE;
-  const landKnown = +state.fields.landPrice.v > 0;
-  const profit = pf ? eokM(pf.m.profit) : bestE ? (landKnown ? eok(bestE.profit) : eok(bestE.residual)) : "—";
-  const profitLabel = pf ? "예상 이익(자기자본, 세전)" : landKnown ? "예상 이익" : "잔여 토지가치";
-  const irr = pf ? pct(pf.m.irr) : landKnown && bestE ? pct(bestE.irr) : "—";
-  const irrNote = pf ? (state.pf.example ? "예시 토지가 · 세전" : "입력한 매입가 · 세전") : landKnown ? "단순 연 현금흐름" : "매입가가 없으면 계산하지 않음";
-  const name = pf ? pf.altName + " · " + pf.label : bestE ? bestE.alt.name : "—";
-  const gapNote = pf && pf.m.equityGap > 0.5 ? "추가출자 " + eokM(pf.m.equityGap) : "";
-  const stable = state.pf && state.pf.stable && state.pf.best && (state.pf.stable.sid !== state.pf.best.sid || state.pf.stable.altId !== state.pf.best.altId)
-    ? "갚는 안: " + state.pf.stable.altName + " · " + state.pf.stable.label : "";
-  const sub = pf ? [gapNote, stable].filter(Boolean).join(" · ") || "이익이 가장 큰 출구" : "매입가가 없을 때는 잔여 토지가치가 큰 안";
-  $("#dash").innerHTML = [
-    kpi("추천안", name, sub, true),
-    kpi(profitLabel + " " + (pf && state.pf.example ? badge("가정") : ""), profit, pf ? "백만원 모델을 억으로 환산" : landKnown ? "토지비 포함" : "목표이익률 10% 가정"),
-    kpi("IRR " + (pf && state.pf.example ? badge("가정") : badge(landKnown ? "가정" : "확인 필요")), irr, irrNote),
-    kpi("연면적", rec ? n1(rec.gfaTotal) + "㎡" : "—", rec ? "용적률 " + n1(rec.farUsed) + "%" : ""),
-    kpi(rec && rec.alt.use === "숙박" ? "객실 수" : "세대·객실", rec ? rec.unitCount + (rec.alt.use === "숙박" ? "실" : "세대") : "—", rec ? rec.floorsAbove + "개 층 / " + n1(rec.height) + "m" : ""),
-  ].join("");
+  const editing = document.activeElement && document.activeElement.id === "landEok";
+  const caret = editing ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  const r = cur();
+  const opsRow = r ? opRow(r.alt.id) : null;
+  const best = state.pf && state.pf.best;
+  const example = landIsExample();
+  const landVal = landEokShown();
+  const prompt = example
+    ? '<p class="prompt">가정값 80억 — 실제 매입가를 넣으세요. 숫자를 바꾸면 바로 다시 계산합니다.</p>'
+    : '<p class="note">넣은 매입가로 계산 중입니다. ' + badge("가정") + "</p>";
+  $("#dash").innerHTML = '<div class="landbox"><div><div class="k">토지 매입가</div><div class="v"><input id="landEok" type="number" step="1" min="0" value="' + (Number.isFinite(landVal) ? landVal : "") + '"> 억 원 ' + badge(example ? "가정" : (state.fields.landPrice.s || "가정")) + "</div>" + prompt + "</div>"
+    + '<div class="note">이 돈은 사업비에 들어가고, 준공 후 남는 대출의 크기와 매년 손에 남는 돈을 바꿉니다.</div></div>'
+    + opsPanel(r, opsRow, best);
+  if (editing) {
+    const el = $("#landEok");
+    if (el) { el.focus(); if (caret) el.setSelectionRange(caret[0], caret[1]); }
+  }
+}
+function opsPanel(r, row, best) {
+  if (!r) return "";
+  const area = '<div class="mini">' + esc(r.alt.name) + " · 연면적 " + n1(r.gfaTotal) + "㎡ · " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + " · " + r.floorsAbove + "개 층</div>";
+  const bestNote = best && best.altId !== r.alt.id ? '<p class="note">매년 남는 돈이 가장 큰 안은 ' + esc(best.altName) + " " + esc(best.label) + " (" + eokSigned(best.ops.cash) + ")입니다. 카드에서 고르면 이 칸이 바뀝니다.</p>" : "";
+  if (!row || !row.ops) {
+    const sale = refRow(r.alt.id, "sale");
+    return '<section class="ops"><h2>매년 내 손에 남는 돈</h2><p class="sentence">이 안은 운영 임대료·가동률이 없어 매년 남는 돈을 계산하지 않습니다.</p>'
+      + area + bestNote
+      + (sale ? '<p class="note">참고 · 분양(매각) 세전 손익 ' + eokM(sale.m.profit) + ". 기본 추천은 아닙니다.</p>" : "")
+      + "</section>";
+  }
+  const o = row.ops;
+  const sentence = o.cash >= 0
+    ? "이 안으로 운영하면, 안정된 해에 세금 전 약 " + eokSigned(o.cash) + "이 매년 손에 남아요."
+    : "이 안으로 운영하면, 안정된 해에도 세금 전 약 " + eokSigned(Math.abs(o.cash)) + "이 매년 빠져나가요.";
+  const occNote = o.model === "rental"
+    ? "임대율 " + pct(o.rentOcc) + " 가정"
+    : "가동률 " + pct(o.occupancy) + " 가정";
+  const maxAbs = Math.max(o.revenue, 1);
+  const bar = (amt, color) => '<div class="track"><i style="width:' + Math.min(100, Math.abs(amt) / maxAbs * 100) + "%;background:" + color + '"></i></div>';
+  const line = (name, amt, color, note, minus) => '<div class="r"><span>' + name + "</span><b>" + (Math.abs(amt) < 5 ? "0" : (minus ? "−" : "") + eokSigned(Math.abs(amt))) + "</b>" + bar(amt, color) + (note ? "<em>" + note + "</em>" : "") + "</div>";
+  const sale = refRow(r.alt.id, "sale");
+  const exit = refRow(r.alt.id, "operate_exit");
+  return '<section class="ops"><h2>매년 내 손에 남는 돈 ' + badge("가정") + "</h2><p class=\"sentence\">" + sentence + "</p>"
+    + '<p class="note">' + esc(r.alt.name) + " · " + esc(row.label) + " · " + occNote + " · 안정화 이후 1년, 리파이낸싱 대출의 이자와 원금. 매각 차익은 넣지 않았습니다.</p>"
+    + area + bestNote
+    + '<div class="wf">'
+    + line("연 매출", o.revenue, "#1f4e79", "", false)
+    + line("운영비", o.opex, "#b45309", "변동비·고정비·집기 적립", true)
+    + line("위탁·수수료", o.fee, "#b45309", o.fee > 1 ? "" : "직영이라 0", true)
+    + line("재산세 등", o.tax, "#94a3b8", "입력 없음", true)
+    + line("이자", o.interest, "#9b2c2c", "", true)
+    + line("원금 상환", o.principal, "#9b2c2c", "", true)
+    + '<div class="r tot"><span>매년 남는 돈</span><b>' + eokSigned(o.cash) + "</b><span></span><em>매출 − 운영비 − 위탁 − 재산세 − 이자 − 원금</em></div></div>"
+    + '<div class="kpis4">'
+    + kpi("투자금 대비 연 수익률", cocText(o), "매년 남는 돈 ÷ 아직 안 돌아온 내 돈", false)
+    + kpi("DSCR", o.dscr == null ? "상환 대출 없음" : o.dscr.toFixed(2), "운영이익 ÷ (이자+원금). 대출 한도를 1.25로 둔 가정이라 그 값에 걸릴 수 있습니다.", false)
+    + kpi("투자금 회수기간", payText(o), "안 돌아온 내 돈 ÷ 매년 남는 돈", false)
+    + kpi(o.model === "rental" ? "손익분기 임대율" : "손익분기 가동률", beText(o), "이 대출 상환액과 같아지는 점", false)
+    + "</div>"
+    + '<div class="devsum"><span><b>총사업비</b> ' + eokM(row.m.totalCost) + "</span><span><b>내 돈 투입</b> " + eokM(o.equityIn) + " (준공·대환까지)</span><span><b>리파이로 회수</b> " + (o.equityBack > 1 ? eokM(o.equityBack) : "0") + (o.equityExtra > 1 ? " · 오히려 " + eokM(o.equityExtra) + "을 더 넣음" : "") + "</span></div>"
+    + '<p class="note">재산세·보험은 넣은 값이 없어 0입니다. ' + badge("확인 필요") + " 운영비·금리·고정비는 " + badge("가정") + ".</p>"
+    + '<p class="note">참고(기본 추천 아님)' + (sale ? " · 분양 세전 " + eokM(sale.m.profit) : "") + (exit ? " · 운영 후 매각(준공 후 " + FINANCE.holdYears + "년) 세전 " + eokM(exit.m.profit) : "") + "</p></section>";
 }
 function kpi(k, v, s, rec) { return '<article class="kpi' + (rec ? " rec" : "") + '"><div class="k">' + k + "</div><div class=\"v\">" + v + '</div><div class="s">' + s + "</div></article>"; }
 
@@ -295,23 +381,30 @@ function viewRules() {
 }
 
 function viewCmp() {
-  const land = +state.fields.landPrice.v > 0;
-  const best = engineBest();
+  const best = state.pf && state.pf.best;
+  const cashes = state.results.map((r) => { const o = opRow(r.alt.id); return o ? o.ops.cash : 0; });
+  const max = Math.max(1, ...cashes.map(Math.abs));
   const cards = state.results.map((r) => {
     if (r.error) return "";
-    const pfRows = (state.pf?.rows || []).filter((x) => x.altId === r.alt.id && x.m);
-    const top = pfRows.slice().sort((a, b) => b.m.profit - a.m.profit)[0];
+    const op = opRow(r.alt.id);
+    const sale = refRow(r.alt.id, "sale");
+    const exit = refRow(r.alt.id, "operate_exit");
     const on = r.alt.id === state.selected;
-    const metric = land ? r.profit : r.residual;
-    const max = Math.max(1, ...state.results.map((x) => Math.abs(land ? x.profit : x.residual)));
-    return '<button type="button" class="card' + (on ? " on" : "") + '" data-act="alt" data-alt="' + r.alt.id + '"><div class="nm"><span><i class="sw" style="background:' + r.alt.color + '"></i>' + esc(r.alt.name) + "</span>" + (best && best.alt.id === r.alt.id ? badge("가정") : "") + '</div>'
-      + '<div class="metrics"><span>층수</span><b>' + r.floorsAbove + "층 / " + n1(r.height) + 'm</b><span>연면적</span><b>' + n1(r.gfaTotal) + '㎡</b><span>' + (r.alt.use === "숙박" ? "객실" : "세대") + "</span><b>" + r.unitCount + '</b><span>' + (land ? "이익" : "잔여토지") + "</span><b>" + eok(metric) + "</b><span>단순 IRR</span><b>" + (land ? pct(r.irr) : "—") + "</b><span>주차</span><b>" + r.parking.need + "/" + r.parking.supply + "</b></div>"
-      + '<div class="bar"><span style="width:' + (Math.abs(metric) / max * 100) + "%;background:" + (metric < 0 ? "#b91c1c" : r.alt.color) + '"></span></div>'
-      + (top ? '<div class="note">자금 모델 최선: ' + esc(top.label) + " " + eokM(top.m.profit) + " · IRR " + pct(top.m.irr) + (state.pf.example ? " (예시 토지가)" : "") + "</div>" : '<div class="note">' + (r.flags[0] ? esc(r.flags[0]) : esc(r.allowed)) + "</div>")
-      + "</button>";
+    const cash = op ? op.ops.cash : null;
+    const simpleLand = "단순계산 최대 토지가(금융비 제외) " + eok(r.residual) + " " + tip("땅값 없이, 목표 이익 10%만 남기고 역산한 금액입니다. 대출 이자와 수수료는 빼지 않았습니다. 위 칸의 매년 남는 돈과는 다른 계산입니다.");
+    return '<button type="button" class="card' + (on ? " on" : "") + '" data-act="alt" data-alt="' + r.alt.id + '"><div class="nm"><span><i class="sw" style="background:' + r.alt.color + '"></i>' + esc(r.alt.name) + "</span>" + (best && best.altId === r.alt.id ? "추천" : "") + "</div>"
+      + '<div class="metrics"><span>매년 남는 돈</span><b>' + (op ? eokSigned(cash) : "운영 가정 없음") + "</b>"
+      + "<span>연 수익률</span><b>" + (op ? cocText(op.ops) : "운영 가정 없음") + "</b>"
+      + "<span>DSCR</span><b>" + (op && op.ops.dscr != null ? op.ops.dscr.toFixed(2) : "—") + "</b>"
+      + "<span>회수</span><b>" + (op ? payText(op.ops) : "—") + "</b>"
+      + "<span>" + (op && op.ops.model === "rental" ? "손익분기 임대율" : "손익분기 가동률") + "</span><b>" + (op ? beText(op.ops) : "—") + "</b>"
+      + "<span>층·규모</span><b>" + r.floorsAbove + "층 · " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + "</b></div>"
+      + (op ? '<div class="bar"><span style="width:' + (Math.abs(cash) / max * 100) + "%;background:" + (cash < 0 ? "#b91c1c" : r.alt.color) + '"></span></div>' : "")
+      + '<div class="note">' + (op ? esc(op.label) + " · 위 요약과 같은 계산" : "임대료를 넣으면 매년 남는 돈을 계산합니다") + "</div>"
+      + '<div class="note">참고 · ' + (sale ? "분양 " + eokM(sale.m.profit) : "분양 없음") + (exit ? " · " + FINANCE.holdYears + "년 뒤 매각 " + eokM(exit.m.profit) : "") + "<br>" + simpleLand + "</div></button>";
   }).join("");
   const cost = cur() ? costTable(cur()) : "";
-  return '<h2>여섯 가지를 나란히</h2><p class="lead">카드를 누르면 도면·3D·보고서가 그 안으로 바뀝니다. 단순 IRR은 연 단위이고, 자금 모델 숫자는 월 단위 자기자본 기준입니다.</p><div class="cards">' + cards + "</div><h3>고른 안의 공사비 나누기</h3>" + cost;
+  return '<h2>운영하면 매년 얼마가 남나</h2><p class="lead">카드의 매년 남는 돈은 위 칸과 같은 계산입니다. 분양과 몇 년 뒤 매각은 참고입니다.</p><div class="cards">' + cards + "</div><h3>고른 안의 공사비 나누기</h3>" + cost;
 }
 
 function costTable(r) {
@@ -335,8 +428,7 @@ function viewMoney() {
   }).join("");
   const all = (state.pf?.rows || []).filter((x) => x.m).slice().sort((a, b) => b.m.profit - a.m.profit).slice(0, 8);
   const chart = moneyChart();
-  return '<h2>분양 · 직접 운영 · 운영 후 매각</h2><p class="lead">같은 건물 안에서 출구만 바꿔 이익이 큰 쪽을 고릅니다. 가족호텔 분양은 분양 가능 여부 확인 전이라 빼 두었습니다. ' + (landIsExample() ? badge("가정") + " 토지가 " + n1(landMillion()) + "백만원은 예시입니다." : "매입가 " + eok(state.fields.landPrice.v) + "를 사용합니다.") + "</p>"
-    + '<div class="row"><label><input type="checkbox" id="exLand"' + (state.useExampleLand ? " checked" : "") + "> 매입가가 없을 때 예시 토지가로 계산</label> 예시(백만원) <input id=\"exLandVal\" type=\"number\" value=\"" + state.exampleLandMillion + "\" style=\"width:110px\"> <span class=\"note\">" + esc(PF_DEFAULTS.exampleLandNote) + "</span></div>"
+  return '<h2>운영이 기본, 분양·매각은 참고</h2><p class="lead">별표는 매년 손에 남는 돈이 가장 큰 직접 운영입니다. 분양과 운영 후 매각 줄은 비교용입니다. 토지가는 맨 위 칸과 같습니다. ' + (landIsExample() ? badge("가정") + " 가정값 80억." : "매입가 " + eok(state.fields.landPrice.v) + ".") + "</p>"
     + '<div class="row">분양률 <input id="srate" type="number" step="0.05" min="0" max="1" value="' + state.salesRate + '" style="width:80px"> ' + badge("가정")
     + ' 직영 고정비(백만원/월) <input id="fstay" type="number" value="' + state.fixedStay + '" style="width:80px"> ' + badge("가정")
     + ' 오피스텔 월세(원) <input id="otRent" type="number" value="' + (state.rentExtra.officetel || 0) + '" style="width:110px"> ' + badge("추정") + tip("서울 오피스텔 전용 40㎡ 이하 평균 월세 81.2만원(2026-09, 한국부동산원 인용)에 0.8을 곱한 초기값입니다. 영등포구 실거래가 아닙니다.") + "</div>"
@@ -540,7 +632,7 @@ document.addEventListener("click", (e) => {
   if (!t) return;
   const act = t.dataset.act;
   if (act === "step") { state.step = t.dataset.step; paint(); }
-  if (act === "alt") { state.selected = t.dataset.alt; state.pfAlt = t.dataset.alt; state.floor = 2; state.sens = null; paint(); }
+  if (act === "alt") { state.userPicked = true; state.selected = t.dataset.alt; state.pfAlt = t.dataset.alt; state.strategy = "operate_direct"; state.floor = 2; state.sens = null; paint(); }
   if (act === "strategy") { state.strategy = t.dataset.sid; state.pfAlt = t.dataset.alt; state.selected = t.dataset.alt; if (state.step === "money") paintPanel(); paintDash(); }
   if (act === "sheet") { state.sheet = t.dataset.sheet; paintPanel(); }
 });
@@ -589,8 +681,22 @@ document.addEventListener("change", (e) => {
   else if (t.id === "rooms") { state.showRooms = t.checked; show3d(true); }
   else if (t.id === "isolate") { state.isolate = +t.value; show3d(true); }
 });
+let landTimer = 0;
 document.addEventListener("input", (e) => {
   const t = e.target;
+  if (t.id === "landEok") {
+    const raw = t.value.trim();
+    if (raw === "") { state.fields.landPrice.v = 0; state.useExampleLand = true; }
+    else {
+      state.fields.landPrice.v = Math.round(+raw * 1e8);
+      state.fields.landPrice.s = "가정";
+      state.fields.landPrice.src = "화면에서 넣은 매입가(가정)";
+      state.useExampleLand = false;
+    }
+    clearTimeout(landTimer);
+    landTimer = setTimeout(() => recompute(), 280);
+    return;
+  }
   if (t.id === "explode") { state.explode = +t.value; show3d(true); }
   if (t.id === "section") { state.section = +t.value; show3d(true); }
   if (t.id === "sunHour") { state.sunHour = +t.value; show3d(true); }

@@ -2,7 +2,8 @@ import fs from "fs";
 import { evaluateAll } from "../js/engine.js";
 import { PRESETS } from "../js/presets.js";
 import { toDXF, toSVG, sheetPrimitives, encodeDxfText } from "../js/drawing.js";
-import { solve, metrics } from "../js/pf.js";
+import { solve, metrics, operatingYear } from "../js/pf.js";
+import { configsFor } from "../js/pf_adapt.js";
 import { toIFC } from "../js/ifc.js";
 import { buildZip } from "../js/zip.js";
 
@@ -45,6 +46,14 @@ console.log("pf profit", m.profit, "irr", m.irr, "peak", m.peakFunding);
 if (!near(m.profit, golden.expect.profit, 0.002)) throw new Error("profit mismatch " + m.profit);
 if (!near(m.irr, golden.expect.irr, 0.002)) throw new Error("irr mismatch " + m.irr);
 if (!near(m.peakFunding, golden.expect.peak, 0.002)) throw new Error("peak mismatch");
+const hotelCfg = configsFor(site, hotel, { landMillion: 8000, delayMonths: 0, adrWon: 127000, hotelOcc: null, fixedStay: 24, fixedManaged: 18, civilExtra: 0, rentWon: 0 }).find((s) => s.sid === "operate_direct");
+const hop = solve(hotelCfg.cfg);
+const hm = metrics(hotelCfg.cfg, hop);
+const hy = operatingYear(hotelCfg.cfg, hop);
+const sumCash = hy.revenue - hy.opex - hy.fee - hy.tax - hy.interest - hy.principal;
+if (!near(sumCash, hy.cash, 0.0001)) throw new Error("waterfall " + sumCash + " vs " + hy.cash);
+if (!(hy.noi > 0)) throw new Error("noi");
+console.log("ops cash", hy.cash.toFixed(1), "coc", hy.coc, "dscr", hy.dscr && hy.dscr.toFixed(2), "pay", hy.payback && hy.payback.toFixed(1), "be", hy.breakeven && (hy.breakeven * 100).toFixed(1), "dev", hm.totalCost.toFixed(0), "equity", hy.equityIn.toFixed(0), "refiBack", hy.equityBack.toFixed(0));
 if (m.equityGap > 0.5 || m.debtEnd > 0.5) throw new Error("feasibility");
 
 const ifc = toIFC(hotel, site, { basementDepth: 4 });
