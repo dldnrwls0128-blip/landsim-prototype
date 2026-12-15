@@ -285,6 +285,9 @@ function boundsOf(P) {
 }
 
 export function toSVG(P, _S, opts = {}) {
+  const look = opts.look;
+  const fillMap = look ? { ...FILL, wall: look.wall, glass: look.glass, unit: look.paper } : FILL;
+  const colorMap = look ? { ...COLORS, WALL: look.wallInk, WINDOW: look.glassInk, ROOF: look.roof } : COLORS;
   const k = opts.scale || 26;
   const b = boundsOf(P);
   const W = (b.maxX - b.minX) * k, H = (b.maxY - b.minY) * k;
@@ -292,11 +295,11 @@ export function toSVG(P, _S, opts = {}) {
   let s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W.toFixed(0) + " " + H.toFixed(0) + '" font-family="Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, sans-serif">';
   s += '<rect width="100%" height="100%" fill="#fff"/>';
   for (const r of P.rects) {
-    const fill = r.fill === "void" ? "#fff" : FILL[r.fill] || (r.layer === "ROAD" ? "#e5e7eb" : "none");
-    s += '<rect x="' + X(r.x).toFixed(1) + '" y="' + Y(r.y + r.h).toFixed(1) + '" width="' + (r.w * k).toFixed(1) + '" height="' + (r.h * k).toFixed(1) + '" fill="' + fill + '" stroke="' + (COLORS[r.layer] || "#333") + '" stroke-width="' + (r.bold ? 2.4 : r.layer === "WALL" ? 0.4 : 1) + '"' + (r.dash ? ' stroke-dasharray="7 4"' : "") + "/>";
+    const fill = r.fill === "void" ? "#fff" : fillMap[r.fill] || (r.layer === "ROAD" ? "#e5e7eb" : "none");
+    s += '<rect x="' + X(r.x).toFixed(1) + '" y="' + Y(r.y + r.h).toFixed(1) + '" width="' + (r.w * k).toFixed(1) + '" height="' + (r.h * k).toFixed(1) + '" fill="' + fill + '" stroke="' + (colorMap[r.layer] || "#333") + '" stroke-width="' + (r.bold ? 2.4 : r.layer === "WALL" ? 0.4 : 1) + '"' + (r.dash ? ' stroke-dasharray="7 4"' : "") + "/>";
   }
-  for (const l of P.lines) s += '<line x1="' + X(l.x1).toFixed(1) + '" y1="' + Y(l.y1).toFixed(1) + '" x2="' + X(l.x2).toFixed(1) + '" y2="' + Y(l.y2).toFixed(1) + '" stroke="' + (COLORS[l.layer] || "#333") + '" stroke-width="' + (l.layer === "GRID" ? 0.6 : 1) + '"' + (l.layer === "GRID" || l.layer === "SUN" ? ' stroke-dasharray="4 3"' : "") + "/>";
-  for (const c of P.circles || []) s += '<circle cx="' + X(c.cx).toFixed(1) + '" cy="' + Y(c.cy).toFixed(1) + '" r="' + (c.r * k).toFixed(1) + '" fill="#fff" stroke="' + (COLORS[c.layer] || "#333") + '" stroke-width="1"/>';
+  for (const l of P.lines) s += '<line x1="' + X(l.x1).toFixed(1) + '" y1="' + Y(l.y1).toFixed(1) + '" x2="' + X(l.x2).toFixed(1) + '" y2="' + Y(l.y2).toFixed(1) + '" stroke="' + (colorMap[l.layer] || "#333") + '" stroke-width="' + (l.layer === "GRID" ? 0.6 : 1) + '"' + (l.layer === "GRID" || l.layer === "SUN" ? ' stroke-dasharray="4 3"' : "") + "/>";
+  for (const c of P.circles || []) s += '<circle cx="' + X(c.cx).toFixed(1) + '" cy="' + Y(c.cy).toFixed(1) + '" r="' + (c.r * k).toFixed(1) + '" fill="#fff" stroke="' + (colorMap[c.layer] || "#333") + '" stroke-width="1"/>';
   for (const a of P.arcs || []) {
     const rad = (deg) => deg * Math.PI / 180;
     const x1 = a.cx + a.r * Math.cos(rad(a.a0)), y1 = a.cy + a.r * Math.sin(rad(a.a0));
@@ -305,7 +308,7 @@ export function toSVG(P, _S, opts = {}) {
     while (delta < 0) delta += 360;
     while (delta >= 360) delta -= 360;
     const large = delta > 180 ? 1 : 0;
-    s += '<path d="M ' + X(x1).toFixed(1) + " " + Y(y1).toFixed(1) + " A " + (a.r * k).toFixed(1) + " " + (a.r * k).toFixed(1) + " 0 " + large + " 0 " + X(x2).toFixed(1) + " " + Y(y2).toFixed(1) + '" fill="none" stroke="' + (COLORS[a.layer] || "#333") + '" stroke-width="1"/>';
+    s += '<path d="M ' + X(x1).toFixed(1) + " " + Y(y1).toFixed(1) + " A " + (a.r * k).toFixed(1) + " " + (a.r * k).toFixed(1) + " 0 " + large + " 0 " + X(x2).toFixed(1) + " " + Y(y2).toFixed(1) + '" fill="none" stroke="' + (colorMap[a.layer] || "#333") + '" stroke-width="1"/>';
   }
   for (const d of P.dims) {
     const horiz = Math.abs(d.y2 - d.y1) < 1e-6;
@@ -317,7 +320,7 @@ export function toSVG(P, _S, opts = {}) {
     const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
     s += '<text x="' + mx + '" y="' + my + '" font-size="' + (0.28 * k).toFixed(1) + '" fill="#9f1239" text-anchor="middle" dy="-2"' + (horiz ? "" : ' transform="rotate(-90 ' + mx + " " + my + ')"') + ">" + esc(d.label) + "</text>";
   }
-  for (const t of P.texts) s += '<text x="' + X(t.x).toFixed(1) + '" y="' + Y(t.y).toFixed(1) + '" font-size="' + (t.size * k).toFixed(1) + '" fill="' + (COLORS[t.layer] || "#222") + '" text-anchor="' + (t.anchor || "middle") + '" dominant-baseline="middle"' + (t.layer === "TITLE" ? ' font-weight="700"' : "") + ">" + esc(t.s) + "</text>";
+  for (const t of P.texts) s += '<text x="' + X(t.x).toFixed(1) + '" y="' + Y(t.y).toFixed(1) + '" font-size="' + (t.size * k).toFixed(1) + '" fill="' + (colorMap[t.layer] || "#222") + '" text-anchor="' + (t.anchor || "middle") + '" dominant-baseline="middle"' + (t.layer === "TITLE" ? ' font-weight="700"' : "") + ">" + esc(t.s) + "</text>";
   return s + "</svg>";
 }
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");

@@ -78,11 +78,19 @@ table.t { width: 100%; border-collapse: collapse; background: #fff; font-size: 1
 .plan svg { width: 100%; height: auto; display: block; }
 .view3d { background: #e7edf2; border: 1px solid var(--line); border-radius: 12px; }
 .view3d.parked { position: absolute; left: -4000px; top: 0; width: 960px; height: 540px; }
-.view3d.live { position: relative; left: 0; width: 100%; height: 68vh; }
+.view3d.live { position: relative; left: 0; width: 100%; max-width: 100%; height: 68vh; overflow: hidden; }
+.view3d canvas { max-width: 100%; }
 .context-split { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(240px, .7fr); gap: 10px; align-items: start; }
 .roadpane { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
 .roadpane h3 { margin: 0 0 6px; }
 .roadhost { width: 100%; height: 320px; background: #eef2f6; border-radius: 8px; overflow: hidden; }
+.look-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+.look-card { display: flex; flex-direction: column; gap: 4px; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px; }
+.look-card.on { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(31,78,121,.18); }
+.look-card svg, .look-card img, .compare img, .compare svg { width: 100%; height: auto; display: block; }
+.compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: start; }
+.compare .view3d.live { height: 42vh; }
+details.panel summary { cursor: pointer; font-weight: 700; }
 .checks { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .checks label { display: flex; gap: 4px; align-items: center; }
 details { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
@@ -120,7 +128,7 @@ details summary { cursor: pointer; font-weight: 700; }
   .cards, .grid2, .field { grid-template-columns: 1fr; }
   .kpi .v { font-size: 18px; }
   .view3d.live { height: 58vh; touch-action: none; }
-  .context-split { grid-template-columns: 1fr; }
+  .context-split, .look-grid, .compare { grid-template-columns: 1fr; }
   .roadhost { height: 240px; }
   .top { flex-direction: column; align-items: stretch; padding-top: calc(10px + env(safe-area-inset-top)); }
   .brand span { display: none; }
@@ -130,7 +138,7 @@ details summary { cursor: pointer; font-weight: 700; }
   body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
   .steps {
     position: fixed; top: auto; bottom: 0; left: 0; right: 0;
-    display: grid; grid-template-columns: repeat(8, 1fr);
+    display: grid; grid-template-columns: repeat(9, 1fr);
     gap: 0; margin: 0; padding: 4px 2px calc(4px + env(safe-area-inset-bottom));
     background: #fff; border-top: 1px solid var(--line);
     box-shadow: 0 -4px 16px rgba(20, 32, 48, .06);

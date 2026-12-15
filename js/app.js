@@ -7,6 +7,7 @@ import { lookupVworld } from "./lookup.js";
 import { SIGUNGU, DONGS, REGION_SOURCE } from "./regions.js";
 import { SOURCES, loadParcels, saveParcels, upsertParcels, collect } from "./collect.js";
 import { CONTEXT_SOURCES, loadSurround, mountRoadview } from "./surround.js";
+import { LOOKS, GEN_PLACEHOLDER, requestGeneratedLooks, tintLook, referenceSvg, paletteFromPixels } from "./looks.js";
 import { splitCost, civilQuantities, indexFactor } from "./cost.js";
 import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel, operatingYear } from "./pf.js";
 import { configsFor, blendedAdr, weeklyAdr } from "./pf_adapt.js";
@@ -26,7 +27,7 @@ const badge = (s) => {
 const tip = (t) => '<span class="tip" tabindex="0">?<span class="tipbox">' + esc(t) + "</span></span>";
 
 const STEPS = [
-  ["list", "필지"], ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "자금"], ["plan", "도면"], ["3d", "3D"], ["report", "보고"],
+  ["list", "필지"], ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "자금"], ["plan", "도면"], ["look", "모습"], ["3d", "3D"], ["report", "보고"],
 ];
 const HELP = {
   address: "지번까지 적으면 어떤 땅인지 구분됩니다.",
@@ -83,6 +84,15 @@ const state = {
   sceneMode: "model",
   surround: null,
   contextNote: "",
+  lookFlow: 1,
+  basisOk: false,
+  basisMode: "calc",
+  basisFileName: "",
+  lookId: "brick",
+  lookCustom: null,
+  lookOn: false,
+  lookWarm: 0,
+  genNote: "",
   showRooms: false,
   isolate: 0,
   parcels: [],
@@ -102,6 +112,41 @@ function loadPreset(id) {
   state.useExampleLand = id === "dangsan" && !(p.landPrice.v > 0);
   state.surround = null;
   state.contextNote = "";
+}
+function activeLook() {
+  if (!state.lookOn) return null;
+  const base = state.lookCustom || LOOKS.find((l) => l.id === state.lookId);
+  return base ? tintLook(base, state.lookWarm) : null;
+}
+function basisPack() {
+  const r = cur();
+  const site = siteObj();
+  const zone = ZONES[site.zone];
+  return {
+    r, site, zone,
+    floors: r ? r.floorsAbove : 0,
+    height: r ? r.height : 0,
+    footprint: r ? r.footprint : 0,
+  };
+}
+function readRefFile(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = 24; c.height = 24;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(img, 0, 0, 24, 24);
+      const pal = paletteFromPixels(g.getImageData(0, 0, 24, 24).data);
+      pal.src = reader.result;
+      state.lookCustom = pal;
+      state.lookId = "";
+      if (state.step === "look") paintPanel();
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
 }
 function factor() { return indexFactor(state.costIndex); }
 function siteObj() {
@@ -195,7 +240,7 @@ function schedulePf() {
 function viewOpts(keep) {
   return {
     keepCamera: keep, explode: +state.explode, section: +state.section, sun: state.sun, sunHour: +state.sunHour,
-    sunDate: state.sunDate, sceneMode: state.sceneMode, surround: state.surround,
+    sunDate: state.sunDate, sceneMode: state.sceneMode, surround: state.surround, look: activeLook(),
     showRooms: state.showRooms, isolate: +state.isolate || 0, disciplines: state.disciplines,
     basementDepth: +state.risk.depth || 0,
   };
@@ -243,7 +288,8 @@ async function mountRoad() {
 }
 function show3d(keep) {
   const host = $("#view3d");
-  if (state.step === "3d") { host.classList.add("live"); host.classList.remove("parked"); const slot = $("#viewSlot"); if (slot && host.parentElement !== slot) slot.appendChild(host); }
+  const live = state.step === "3d" || (state.step === "look" && state.lookFlow >= 3);
+  if (live) { host.classList.add("live"); host.classList.remove("parked"); const slot = $("#viewSlot"); if (slot && host.parentElement !== slot) slot.appendChild(host); }
   else { host.classList.add("parked"); host.classList.remove("live"); if (host.parentElement !== document.body) document.body.appendChild(host); }
   render3D(cur(), siteObj(), viewOpts(keep));
 }
@@ -254,7 +300,8 @@ function paint() {
   if (host && host.parentElement !== document.body) document.body.appendChild(host);
   if (state.step === "report") show3d(false);
   paintPanel();
-  if (state.step === "3d") { show3d(!!state.camLock); state.camLock = true; mountRoad(); }
+  if (state.step === "3d" || (state.step === "look" && state.lookFlow >= 3)) { show3d(!!state.camLock); state.camLock = true; }
+  if (state.step === "3d") mountRoad();
 }
 function paintFoot() { $(".foot").textContent = VERSION + " · " + LABEL + " · 공사비·분양가·임대료·금리·설비 배치는 근거가 적힌 것만 출처이고 나머지는 가정입니다."; }
 
@@ -368,9 +415,13 @@ function paintSteps() {
 }
 
 function paintPanel() {
-  const fn = { list: viewParcels, site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, "3d": view3d, report: viewReport }[state.step];
+  const fn = { list: viewParcels, site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, look: viewLook, "3d": view3d, report: viewReport }[state.step];
   $("#panel").innerHTML = fn();
-  if (state.step === "plan") $("#sheet").innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), state.sheet, { floorIndex: state.floor - 1, basementDepth: +state.risk.depth || 0 })));
+  if (state.step === "plan") $("#sheet").innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), state.sheet, { floorIndex: state.floor - 1, basementDepth: +state.risk.depth || 0 })), null, { look: activeLook() });
+  if (state.step === "look" && state.lookFlow >= 3) {
+    const box = $("#lookSheet");
+    if (box && cur()) box.innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), "section", { floorIndex: 0, basementDepth: 0 })), null, { look: activeLook(), scale: 12 });
+  }
 }
 
 function filterSheet(P) {
@@ -617,11 +668,91 @@ function sensHtml() {
   return '<table class="t"><tr><th>구분</th><th>값</th><th>금리</th><th>IRR</th><th>순이익</th></tr>' + state.sens.map((s) => "<tr><td>" + esc(s.kind) + "</td><td>" + s.b + "</td><td>" + (s.bp > 0 ? "+" : "") + s.bp + "bp</td><td>" + pct(s.irr) + "</td><td>" + eokM(s.profit) + (s.debtEnd > 0.5 || s.gap > 0.5 ? " ⚠" : "") + "</td></tr>").join("") + "</table>";
 }
 
+function viewLook() {
+  const pack = basisPack();
+  const r = pack.r;
+  if (!r) return "<h2>모습</h2><p class=\"lead\">먼저 대지 크기가 있어야 기준을 정할 수 있습니다.</p>";
+  const flow = state.lookFlow;
+  const nav = [1, 2, 3, 4].map((n) => {
+    const name = ["기준", "참고 그림", "입히기", "비교"][n - 1];
+    const locked = (n > 1 && !state.basisOk) || (n > 2 && !state.lookOn && n > 2 && !(state.lookId || state.lookCustom));
+    return '<button type="button" class="btn' + (flow === n ? " on" : "") + '" data-act="look-go" data-n="' + n + '"' + (n > 1 && !state.basisOk ? " disabled" : "") + ">" + n + ". " + name + "</button>";
+  }).join("");
+  const sunNote = pack.zone && pack.zone.residential ? "정북 일조 사선을 이 계산에 넣습니다. 수치는 설정값입니다." : "이 용도지역은 정북 일조를 이 계산에서 적용하지 않습니다.";
+  let body = "";
+  if (flow === 1) {
+    const drawNote = state.basisMode === "sampleDrawing"
+      ? '<p class="warn">샘플 도면은 지상 10층, 용적률 산정 연면적 1,465.33㎡, 객실 53입니다. 지금 만든 모형은 ' + r.floorsAbove + "층, " + r.unitCount + "실, 높이 " + n1(r.height) + 'm입니다. 숫자가 달라도 도면과 3D는 계산 결과를 유지합니다.</p>'
+      : "";
+    const fileNote = state.basisFileName
+      ? '<p class="warn">올린 파일 ' + esc(state.basisFileName) + " 에서 치수를 읽지 않았습니다. 크기와 법규 숫자는 아래 계산을 기준으로 둡니다.</p>"
+      : "";
+    body = '<h2>1. 기준을 먼저 정합니다</h2><p class="lead">' + LABEL + '. 참고 그림보다 먼저, 법규와 크기를 고정합니다.</p>'
+      + '<table class="t"><tr><th>항목</th><th>지금 기준</th></tr>'
+      + "<tr><td>대지</td><td>" + esc(pack.site.address || "주소 없음") + " · " + n1(pack.site.area) + "㎡ · 접도 " + n1(pack.site.frontage) + "m " + badge(state.fields.frontage.s) + "</td></tr>"
+      + "<tr><td>용도지역</td><td>" + esc(pack.site.zone) + " " + badge(state.fields.zone.s) + "</td></tr>"
+      + "<tr><td>건폐율</td><td>한도 " + r.bcr + "% · 계획 " + n1(r.bcrUsed) + "%</td></tr>"
+      + "<tr><td>용적률</td><td>한도 " + r.far + "% · 계획 " + n1(r.farUsed) + "% · 연면적 " + n1(r.gfaTotal) + "㎡</td></tr>"
+      + "<tr><td>일조</td><td>" + sunNote + "</td></tr>"
+      + "<tr><td>주차</td><td>계산 " + r.parking.need + "대 · 계획 " + r.parking.supply + "대</td></tr>"
+      + "<tr><td>매스</td><td>바닥 " + n1(r.footprint) + "㎡ · " + r.floorsAbove + "층 · 높이 " + n1(r.height) + "m · " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + "</td></tr>"
+      + "</table>"
+      + '<div class="row"><label><input type="radio" name="basisMode" value="calc"' + (state.basisMode === "calc" ? " checked" : "") + "> 이 계산을 기준으로</label>"
+      + (state.preset === "dangsan" ? '<label><input type="radio" name="basisMode" value="sampleDrawing"' + (state.basisMode === "sampleDrawing" ? " checked" : "") + "> 샘플에 들어 있는 도면 수치를 옆에 두기</label>" : "")
+      + "</div>"
+      + '<div class="row"><label>가진 도면이 있으면 올리기 <input id="basisFile" type="file" accept="image/*,.pdf,.dxf"></label>'
+      + (state.basisFileName ? '<span class="note">' + esc(state.basisFileName) + "</span>" : "") + "</div>"
+      + drawNote + fileNote
+      + '<p class="note">올린 도면은 이 기기에만 잠깐 둡니다. 파일 안의 숫자를 자동으로 읽지는 않습니다.</p>'
+      + '<button type="button" class="btn primary" id="basisNext">이 기준으로 다음</button>';
+  } else if (flow === 2) {
+    const cards = LOOKS.map((look) => '<button type="button" class="look-card' + (state.lookId === look.id && !state.lookCustom ? " on" : "") + '" data-act="pick-look" data-id="' + look.id + '">'
+      + referenceSvg(look, { floors: r.floorsAbove })
+      + '<b>' + esc(look.name) + '</b><span class="note">' + esc(look.mood) + "</span></button>").join("");
+    const upload = state.lookCustom
+      ? '<div class="look-card on"><img alt="올린 참고 그림" src="' + state.lookCustom.src + '"><b>올린 그림</b><span class="note">색만 추정했습니다. 형태와 층수는 읽지 않았습니다.</span></div>'
+      : "";
+    body = '<h2>2. 참고 그림을 고릅니다</h2><p class="lead">세 장은 당산동2가 11-5 흐름을 위해 미리 그린 샘플입니다. 사진이 아니고, 생성 모델이 만든 이미지도 아닙니다. 층 칸 수는 지금 기준 ' + r.floorsAbove + '층을 그대로 그렸습니다. 바닥 크기와 법규 숫자는 그림이 바꾸지 않습니다.</p>'
+      + '<div class="look-grid">' + cards + "</div>"
+      + '<div class="row"><label>내 참고 그림 올리기 <input id="refFile" type="file" accept="image/*"></label></div>'
+      + (upload ? '<div class="look-grid">' + upload + "</div>" : "")
+      + '<details class="panel"><summary>나중에 그림을 만들 자리</summary><p class="note">' + esc(GEN_PLACEHOLDER) + '</p>'
+      + '<div class="row">생성 키 <input id="genKey" type="password" autocomplete="off" placeholder="' + (localStorage.getItem("imageGenKey") ? "저장됨" : "넣지 않아도 됩니다") + '"><button type="button" class="btn" id="genLooks">만들어 보기</button></div>'
+      + (state.genNote ? '<p class="warn">' + esc(state.genNote) + "</p>" : "") + "</details>"
+      + '<button type="button" class="btn primary" id="lookNext">이 그림으로 입히기</button>';
+  } else if (flow === 3) {
+    const look = activeLook();
+    body = '<h2>3. 고른 모습을 입힙니다</h2><p class="lead">' + esc(look ? look.name : "") + '의 벽 색, 유리 색, 지붕 색, 빛만 바꿉니다. 층수 ' + r.floorsAbove + "층, 높이 " + n1(r.height) + "m, 바닥 " + n1(r.footprint) + '㎡, 실 배치는 기준 그대로입니다.</p>'
+      + (state.lookCustom ? '<p class="warn">올린 그림의 층수·형태가 기준과 달라도, 도면과 3D는 기준을 유지합니다. 그림에서 읽은 것은 색뿐입니다.</p>' : "")
+      + '<label>따뜻함 <input id="lookWarm" type="range" min="-1" max="1" step="0.1" value="' + state.lookWarm + '"></label>'
+      + '<div class="compare"><div class="plan" id="lookSheet"></div><div id="viewSlot"></div></div>'
+      + '<p class="note">' + LABEL + '. 왼쪽은 같은 치수의 단면 색, 오른쪽은 3D입니다.</p>'
+      + '<button type="button" class="btn primary" id="toCompare">나란히 비교</button>';
+  } else {
+    const look = state.lookCustom || LOOKS.find((l) => l.id === state.lookId);
+    const ref = look && look.uploaded && look.src
+      ? '<img alt="고른 참고 그림" src="' + look.src + '">'
+      : referenceSvg(look || LOOKS[0], { floors: r.floorsAbove });
+    const diffs = [
+      "층수 " + r.floorsAbove + "층, 높이 " + n1(r.height) + "m, 바닥 " + n1(r.footprint) + "㎡, " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + " 는 1단계 기준 그대로입니다.",
+      "벽·유리·지붕 색과 하늘 빛만 고른 모습을 따릅니다.",
+      "그림 속 나무, 이웃 블록, 로비 가구는 장식입니다. 도면과 3D에는 넣지 않았습니다.",
+      state.basisMode === "sampleDrawing" ? "샘플 도면의 10층·53실과 이 모형의 " + r.floorsAbove + "층·" + r.unitCount + "실이 다릅니다. 만든 결과물은 계산 쪽을 유지합니다." : "",
+      state.lookCustom ? "올린 그림에서는 색만 가져왔습니다. 사진 속 매스와 다르면 기준 매스를 유지합니다." : "준비된 그림의 층 칸 수는 기준 층수와 같게 그렸습니다. 그래도 치수 도면은 아닙니다.",
+    ].filter(Boolean);
+    body = '<h2>4. 기준 결과와 참고 그림을 나란히 봅니다</h2><p class="lead">' + LABEL + '.</p>'
+      + '<div class="compare"><figure class="panel"><figcaption>고른 참고</figcaption>' + ref + '</figure><div><div id="viewSlot"></div><div class="plan" id="lookSheet"></div></div></div>'
+      + "<ul>" + diffs.map((d) => "<li>" + esc(d) + "</li>").join("") + "</ul>"
+      + '<div class="row"><button type="button" class="btn" data-act="look-go" data-n="2">다른 그림 고르기</button><button type="button" class="btn" data-act="look-go" data-n="3">색 다시 맞추기</button></div>';
+  }
+  return '<div class="row">' + nav + "</div>" + body;
+}
+
 function viewPlan() {
   const r = cur();
   const floors = r.floors.map((f, i) => '<option value="' + (i + 1) + '"' + (i + 1 === state.floor ? " selected" : "") + ">" + esc(f.name) + (f.layout ? " (" + f.layout.units.length + (r.alt.use === "숙박" ? "실" : "세대") + ")" : "") + "</option>").join("");
   const sheets = [["plan", "평면도"], ["site", "배치도"], ["section", "단면도"], ["basement", "지하층"], ["roof", "옥상"]];
-  return '<h2>도면 ' + esc(r.alt.name) + '</h2><p class="lead">' + LABEL + '. 벽 두께, 문·창, 계단·엘리베이터, 치수, 축, 방위, 스케일바를 넣었습니다. 설비·토목은 자리 표시이며 법정 최소 면적이 아닙니다.</p>'
+  return '<h2>도면 ' + esc(r.alt.name) + '</h2><p class="lead">' + LABEL + '. 벽 두께, 문·창, 계단·엘리베이터, 치수, 축, 방위, 스케일바를 넣었습니다. 설비·토목은 자리 표시이며 법정 최소 면적이 아닙니다.' + (state.lookOn ? " 색만 고른 참고 모습을 따릅니다. 치수는 그대로입니다." : "") + "</p>"
     + '<div class="row">' + sheets.map(([id, name]) => '<button type="button" class="btn' + (state.sheet === id ? " on" : "") + '" data-act="sheet" data-sheet="' + id + '">' + name + "</button>").join("")
     + (state.sheet === "plan" ? '<select id="floorSel">' + floors + "</select>" : "")
     + '</div><div class="checks"><label><input type="checkbox" id="lyMep"' + (state.layers.mep ? " checked" : "") + "> 전기·기계·소방</label><label><input type=\"checkbox\" id=\"lyCiv\"" + (state.layers.civil ? " checked" : "") + "> 토목·오수·우수·램프</label></div>"
@@ -670,7 +801,7 @@ function viewReport() {
   const r = cur();
   const site = siteObj();
   const img = snapshot();
-  const plan = toSVG(sheetPrimitives(r, site, "plan", { floorIndex: Math.max(0, r.floors.findIndex((f) => f.layout)), basementDepth: 0 }), null, { scale: 14 });
+  const plan = toSVG(sheetPrimitives(r, site, "plan", { floorIndex: Math.max(0, r.floors.findIndex((f) => f.layout)), basementDepth: 0 }), null, { scale: 14, look: activeLook() });
   const best = state.pf?.best;
   const rk = scoreRisk(r);
   const act = state.preset === "dangsan" ? actualBlock() : "";
@@ -826,6 +957,19 @@ document.addEventListener("click", (e) => {
   const act = t.dataset.act;
   if (act === "step") { state.step = t.dataset.step; paint(); }
   if (act === "scene") { state.sceneMode = t.dataset.mode; state.camLock = false; paint(); }
+  if (act === "look-go") {
+    const n = +t.dataset.n;
+    if (n > 1 && !state.basisOk) return;
+    if (n >= 3) state.lookOn = true;
+    state.lookFlow = n;
+    state.camLock = false;
+    paint();
+  }
+  if (act === "pick-look") {
+    state.lookId = t.dataset.id;
+    state.lookCustom = null;
+    if (state.step === "look") paintPanel();
+  }
   if (act === "use-parcel") openParcel(t.dataset.id);
   if (act === "drop-parcel") {
     state.parcels = state.parcels.filter((p) => p.id !== t.dataset.id);
@@ -879,6 +1023,9 @@ document.addEventListener("change", (e) => {
   else if (t.id === "lyCiv") { state.layers.civil = t.checked; paintPanel(); }
   else if (t.id === "sun") { state.sun = t.checked; show3d(true); }
   else if (t.id === "sunDate") { state.sunDate = t.value; show3d(true); }
+  else if (t.name === "basisMode") { state.basisMode = t.value; if (state.step === "look") paintPanel(); }
+  else if (t.id === "basisFile" && t.files && t.files[0]) { state.basisFileName = t.files[0].name; if (state.step === "look") paintPanel(); }
+  else if (t.id === "refFile" && t.files && t.files[0]) readRefFile(t.files[0]);
   else if (t.id === "rooms") { state.showRooms = t.checked; show3d(true); }
   else if (t.id === "isolate") { state.isolate = +t.value; show3d(true); }
   else if (t.id === "lawd") { state.parcelUi.lawd = t.value; state.parcelUi.dong = ""; if (state.step === "list") paintPanel(); }
@@ -910,12 +1057,29 @@ document.addEventListener("input", (e) => {
   if (t.id === "explode") { state.explode = +t.value; show3d(true); }
   if (t.id === "section") { state.section = +t.value; show3d(true); }
   if (t.id === "sunHour") { state.sunHour = +t.value; const lab = document.getElementById("sunHourLab"); if (lab) lab.textContent = state.sunHour + "시"; show3d(true); }
+  if (t.id === "lookWarm") {
+    state.lookWarm = +t.value;
+    if (state.lookOn) {
+      show3d(true);
+      const box = $("#lookSheet");
+      if (box && cur()) box.innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), "section", { floorIndex: 0, basementDepth: 0 })), null, { look: activeLook(), scale: 12 });
+    }
+  }
 });
 document.addEventListener("click", (e) => {
   const id = e.target.id;
   if (id === "lookupBtn") doLookup();
   if (id === "refreshParcels") refreshParcels();
   if (id === "loadSurround") loadContext();
+  if (id === "basisNext") { state.basisOk = true; state.lookFlow = 2; paint(); }
+  if (id === "lookNext") { state.lookOn = true; state.lookFlow = 3; state.camLock = false; paint(); }
+  if (id === "toCompare") { state.lookFlow = 4; state.camLock = false; paint(); }
+  if (id === "genLooks") {
+    const key = document.getElementById("genKey")?.value.trim();
+    if (key) localStorage.setItem("imageGenKey", key);
+    state.genNote = requestGeneratedLooks(localStorage.getItem("imageGenKey") || "").message;
+    paintPanel();
+  }
   if (id === "dxfBtn") download(toDXF(currentSheet()), fname("dxf"), "application/dxf");
   if (id === "dxfAllBtn") download(toDXF(allFloorsPrimitives(cur(), siteObj(), { basementDepth: +state.risk.depth || 0 })), fname("dxf"), "application/dxf");
   if (id === "svgBtn") download($("#sheet").innerHTML, fname("svg"), "image/svg+xml");

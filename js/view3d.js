@@ -19,6 +19,17 @@ const DISC = {
   civil: ["EXCAV", "SEWER", "STORM", "RAMP"],
 };
 
+function hexOf(h) {
+  return parseInt(String(h).replace("#", ""), 16);
+}
+function lookColor(layer, look) {
+  if (!look) return null;
+  if (layer === "WALL" || layer === "SLAB") return hexOf(look.wall);
+  if (layer === "WINDOW") return hexOf(look.glass);
+  if (layer === "ROOF") return hexOf(look.roof);
+  if (layer === "RETAIL" || layer === "LOBBY") return hexOf(look.base);
+  return null;
+}
 function layerOn(layer, disc) {
   if (!disc) return true;
   const keys = Object.keys(DISC).filter((k) => DISC[k].includes(layer));
@@ -85,6 +96,9 @@ export function render3D(res, site, opts = {}) {
   const depth = opts.basementDepth ?? 4;
   const model = buildModel(res, site, { basementDepth: depth, excavMargin: opts.excavMargin ?? 1 });
   const showSun = opts.sun !== false;
+  scene.background = new THREE.Color(opts.look?.sky ? hexOf(opts.look.sky) : 0xe7edf2);
+  if (opts.look?.sun) sun.color = new THREE.Color(hexOf(opts.look.sun));
+  else sun.color = new THREE.Color(0xfff5e6);
   sun.castShadow = showSun;
   sun.intensity = showSun ? 1.55 : 0.15;
   hemi.intensity = showSun ? 1.05 : 1.45;
@@ -132,11 +146,13 @@ export function render3D(res, site, opts = {}) {
   const isolate = opts.isolate || 0;
   for (const s of solids) {
     if (isolate && s.floor !== isolate && s.floor !== 99 && s.layer !== "EXCAV") continue;
-    const color = s.layer === "UNIT" ? new THREE.Color(res.alt.color) : (COLOR[s.layer] ?? 0xcccccc);
+    const color = s.layer === "UNIT" ? new THREE.Color(res.alt.color) : new THREE.Color(lookColor(s.layer, opts.look) ?? COLOR[s.layer] ?? 0xcccccc);
     const glass = s.layer === "WINDOW";
     const faint = s.layer === "UNIT" || s.layer === "EXCAV" || s.layer === "PARK";
     const opacity = glass ? 0.38 : s.layer === "EXCAV" ? 0.35 : faint ? 0.55 : 1;
-    const m = mat(color, opacity, planes, glass ? 0.15 : 0.78);
+    const rough = glass ? 0.15 : (opts.look && (s.layer === "WALL" || s.layer === "ROOF" || s.layer === "SLAB") ? opts.look.rough : 0.78);
+    const m = mat(color, opacity, planes, rough);
+    if (opts.look && (s.layer === "WALL" || s.layer === "ROOF")) m.metalness = opts.look.metal;
     if (glass) { m.transparent = true; m.roughness = 0.08; m.metalness = 0.12; }
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, s.w), Math.max(0.05, s.h), Math.max(0.05, s.d)), m);
     const gap = (s.floor === 0 ? -1 : s.floor === 99 ? res.floors.length : s.floor === -1 ? -1 : s.floor - 1) * explode;

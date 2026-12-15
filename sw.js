@@ -1,5 +1,5 @@
 /* 앱 껍질과 샘플 데이터(js)를 기기에 남겨, 한 번 연 뒤에는 인터넷 없이도 열리게 합니다. */
-const CACHE = "landsim-shell-v3";
+const CACHE = "landsim-shell-v4";
 const SHELL = [
   "./",
   "./index.html",
@@ -26,6 +26,7 @@ const SHELL = [
   "./js/regions.js",
   "./js/collect.js",
   "./js/surround.js",
+  "./js/looks.js",
   "./vendor/three/three.module.min.js",
   "./vendor/three/addons/controls/OrbitControls.js",
 ];
