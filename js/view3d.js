@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { buildModel, modelSolids } from "./geom.js";
 import { solarAzAlt } from "./surround.js";
+import { solidVisible } from "./buildsched.js";
 
 let renderer, scene, camera, controls, world, content, host, sun, hemi;
 
@@ -208,6 +209,7 @@ export function render3D(res, site, opts = {}) {
   const solids = modelSolids(model, res).filter((s) => layerOn(s.layer, opts.disciplines));
   const isolate = opts.isolate || 0;
   for (const s of solids) {
+    if (opts.build && !solidVisible(s, opts.build)) continue;
     if (isolate && s.floor !== isolate && s.floor !== 99 && s.layer !== "EXCAV") continue;
     const color = s.layer === "UNIT" ? new THREE.Color(res.alt.color) : new THREE.Color(lookColor(s.layer, opts.look) ?? COLOR[s.layer] ?? 0xcccccc);
     const glass = s.layer === "WINDOW";
@@ -215,7 +217,8 @@ export function render3D(res, site, opts = {}) {
     const opacity = glass ? (opts.look ? 0.62 : 0.38) : s.layer === "EXCAV" ? 0.35 : (s.layer === "UNIT" && opts.look) ? 0.16 : faint ? 0.55 : 1;
     const rough = glass ? (opts.look?.kind === "metal" ? 0.18 : 0.12) : (opts.look && (s.layer === "WALL" || s.layer === "ROOF" || s.layer === "SLAB") ? opts.look.rough : 0.78);
     const m = mat(color, opacity, planes, rough);
-    if (opts.look && s.layer === "WALL" && opts.look.kind) {
+    const shell = opts.build && (opts.build.id === "frame" || opts.build.id === "found" || opts.build.id === "earth");
+    if (opts.look && s.layer === "WALL" && opts.look.kind && !shell) {
       m.map = facadeTexture(opts.look);
       m.color.set(0xffffff);
     }
