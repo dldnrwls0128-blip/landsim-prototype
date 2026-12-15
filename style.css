@@ -93,6 +93,16 @@ table.t { width: 100%; border-collapse: collapse; background: #fff; font-size: 1
 .compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: start; }
 .compare .view3d.live { height: 42vh; }
 details.panel summary { cursor: pointer; font-weight: 700; }
+.miles { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.miles span { background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; font-size: 12px; }
+.miles span.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+.gantt { display: grid; gap: 6px; margin: 8px 0 12px; }
+.grow { display: grid; grid-template-columns: 88px minmax(0, 1fr) 64px; gap: 8px; align-items: center; }
+.grow.head { color: var(--muted); font-size: 12px; }
+.gtrack { position: relative; height: 28px; background: #e7eef3; border: 0; border-radius: 8px; padding: 0; width: 100%; }
+.gtrack i { position: absolute; top: 4px; bottom: 4px; border-radius: 6px; }
+.gtrack i.on { outline: 2px solid var(--navy); }
+.grow input { width: 100%; }
 .checks { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .checks label { display: flex; gap: 4px; align-items: center; }
 details { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
@@ -131,6 +141,7 @@ details summary { cursor: pointer; font-weight: 700; }
   .kpi .v { font-size: 18px; }
   .view3d.live { height: 58vh; touch-action: none; }
   .context-split, .look-grid, .compare { grid-template-columns: 1fr; }
+  .grow { grid-template-columns: 72px minmax(0, 1fr) 52px; }
   .roadhost { height: 240px; }
   .top { flex-direction: column; align-items: stretch; padding-top: calc(10px + env(safe-area-inset-top)); }
   .brand span { display: none; }
@@ -140,7 +151,7 @@ details summary { cursor: pointer; font-weight: 700; }
   body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
   .steps {
     position: fixed; top: auto; bottom: 0; left: 0; right: 0;
-    display: grid; grid-template-columns: repeat(9, 1fr);
+    display: grid; grid-template-columns: repeat(10, 1fr);
     gap: 0; margin: 0; padding: 4px 2px calc(4px + env(safe-area-inset-bottom));
     background: #fff; border-top: 1px solid var(--line);
     box-shadow: 0 -4px 16px rgba(20, 32, 48, .06);

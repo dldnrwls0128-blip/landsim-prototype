@@ -8,6 +8,7 @@ import { SIGUNGU, DONGS, REGION_SOURCE } from "./regions.js";
 import { SOURCES, loadParcels, saveParcels, upsertParcels, collect } from "./collect.js";
 import { CONTEXT_SOURCES, loadSurround, mountRoadview } from "./surround.js";
 import { LOOKS, GEN_PLACEHOLDER, requestGeneratedLooks, tintLook, paletteFromPixels } from "./looks.js";
+import { STAGE_DEFS, DEFAULT_MONTHS, DURATION_NOTE, stagePlan, moneyAt } from "./buildsched.js";
 import { splitCost, civilQuantities, indexFactor } from "./cost.js";
 import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel, operatingYear } from "./pf.js";
 import { configsFor, blendedAdr, weeklyAdr } from "./pf_adapt.js";
@@ -27,7 +28,7 @@ const badge = (s) => {
 const tip = (t) => '<span class="tip" tabindex="0">?<span class="tipbox">' + esc(t) + "</span></span>";
 
 const STEPS = [
-  ["list", "필지"], ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "자금"], ["plan", "도면"], ["look", "모습"], ["3d", "3D"], ["report", "보고"],
+  ["list", "필지"], ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "자금"], ["plan", "도면"], ["look", "모습"], ["air", "공기"], ["3d", "3D"], ["report", "보고"],
 ];
 const HELP = {
   address: "지번까지 적으면 어떤 땅인지 구분됩니다.",
@@ -93,6 +94,8 @@ const state = {
   lookOn: false,
   lookWarm: 0,
   genNote: "",
+  buildMonths: DEFAULT_MONTHS.slice(),
+  buildAt: null,
   showRooms: false,
   isolate: 0,
   parcels: [],
@@ -241,6 +244,7 @@ function viewOpts(keep) {
   return {
     keepCamera: keep, explode: +state.explode, section: +state.section, sun: state.sun, sunHour: +state.sunHour,
     sunDate: state.sunDate, sceneMode: state.sceneMode, surround: state.surround, look: activeLook(),
+    build: state.step === "air" ? buildPhase() : null,
     showRooms: state.showRooms, isolate: +state.isolate || 0, disciplines: state.disciplines,
     basementDepth: +state.risk.depth || 0,
   };
@@ -288,7 +292,7 @@ async function mountRoad() {
 }
 function show3d(keep) {
   const host = $("#view3d");
-  const live = state.step === "3d" || (state.step === "look" && state.lookFlow >= 3);
+  const live = state.step === "3d" || state.step === "air" || (state.step === "look" && state.lookFlow >= 3);
   if (live) { host.classList.add("live"); host.classList.remove("parked"); const slot = $("#viewSlot"); if (slot && host.parentElement !== slot) slot.appendChild(host); }
   else { host.classList.add("parked"); host.classList.remove("live"); if (host.parentElement !== document.body) document.body.appendChild(host); }
   render3D(cur(), siteObj(), viewOpts(keep));
@@ -300,7 +304,7 @@ function paint() {
   if (host && host.parentElement !== document.body) document.body.appendChild(host);
   if (state.step === "report") show3d(false);
   paintPanel();
-  if (state.step === "3d" || (state.step === "look" && state.lookFlow >= 3)) { show3d(!!state.camLock); state.camLock = true; }
+  if (state.step === "3d" || state.step === "air" || (state.step === "look" && state.lookFlow >= 3)) { show3d(!!state.camLock); state.camLock = true; }
   if (state.step === "3d") mountRoad();
 }
 function paintFoot() { $(".foot").textContent = VERSION + " · " + LABEL + " · 공사비·분양가·임대료·금리·설비 배치는 근거가 적힌 것만 출처이고 나머지는 가정입니다."; }
@@ -415,7 +419,7 @@ function paintSteps() {
 }
 
 function paintPanel() {
-  const fn = { list: viewParcels, site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, look: viewLook, "3d": view3d, report: viewReport }[state.step];
+  const fn = { list: viewParcels, site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, look: viewLook, air: viewAir, "3d": view3d, report: viewReport }[state.step];
   $("#panel").innerHTML = fn();
   if (state.step === "plan") $("#sheet").innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), state.sheet, { floorIndex: state.floor - 1, basementDepth: +state.risk.depth || 0 })), null, { look: activeLook() });
   if (state.step === "look" && state.lookFlow >= 3) {
@@ -554,6 +558,50 @@ function costTable(r) {
   return '<table class="t"><tr><th>공종</th><th>비중</th><th>금액</th><th></th></tr>' + rows + "<tr><th>합계</th><td></td><th>" + eok(parts.total) + "</th><td>지수 배율 " + factor().toFixed(3) + "</td></tr></table>"
     + '<p class="note">' + esc(DISCIPLINE_NOTE) + " " + esc(COST_INDEX.source) + "</p>"
     + (q.q ? '<p class="note">토목 물량 점검(가정): 터파기 ' + n1(q.q.excavM3) + "㎥, 흙막이 " + n1(q.q.shoringM2) + "㎡. 단가를 넣기 전에는 금액에 넣지 않고 비중법을 씁니다.</p>" : "");
+}
+
+function currentBuild() {
+  const pack = selectedSolve();
+  const sc = pack?.res.sc;
+  const n = sc ? sc.n_constr : Math.round(FINANCE.buildYears * 12);
+  const plan = stagePlan(state.buildMonths, n);
+  const frame = plan.bars.find((b) => b.id === "frame");
+  const elapsed = state.buildAt == null ? (frame ? frame.start : 0) : Math.max(0, Math.min(n, state.buildAt));
+  const at = plan.at(elapsed);
+  const floorsAbove = cur()?.floorsAbove || 1;
+  const floors = at.id === "earth" || at.id === "found" ? 0 : at.id === "frame" ? Math.max(1, Math.ceil(at.floorsFrac * floorsAbove)) : floorsAbove;
+  const month = sc ? Math.min(sc.m_complete, sc.m_start + Math.round(elapsed)) : Math.round(elapsed);
+  const money = pack ? moneyAt(pack.res.rows, month) : null;
+  return { pack, sc, n, plan, at, elapsed, floors, floorsAbove, month, money };
+}
+function buildPhase() {
+  const b = currentBuild();
+  return { id: b.at.id, floors: b.floors, floorsAbove: b.floorsAbove };
+}
+function viewAir() {
+  const r = cur();
+  if (!r) return "<h2>공사 단계</h2><p class='lead'>먼저 대지 크기가 있어야 합니다.</p>";
+  const b = currentBuild();
+  const span = Math.max(1, b.n);
+  const colors = { earth: "#c4a574", found: "#a8a29e", frame: "#78716c", skin: "#1f4e79", mep: "#0369a1", finish: "#1e7a46", inspect: "#1e3a5f" };
+  const rows = b.plan.bars.map((bar, i) => {
+    const on = bar.id === b.at.id;
+    return '<div class="grow"><span>' + esc(bar.name) + '</span><button type="button" class="gtrack" data-act="build-go" data-at="' + Math.max(bar.start, bar.end - 0.01) + '" aria-label="' + esc(bar.name) + '"><i class="' + (on ? "on" : "") + '" style="left:' + (bar.start / span * 100).toFixed(2) + '%;width:' + Math.max(1.2, bar.months / span * 100).toFixed(2) + '%;background:' + colors[bar.id] + '"></i></button><input type="number" min="0" data-bm="' + i + '" value="' + bar.input + '" aria-label="' + esc(bar.name) + ' 개월"></div>';
+  }).join("");
+  const miles = b.sc ? TIMELINE_STEPS.map(([k, name]) => b.sc[k] == null ? "" : '<span class="' + (k === "m_start" || k === "m_complete" ? "on" : "") + '">' + esc(name) + " M+" + b.sc[k] + "</span>").join("") : "";
+  const money = b.money
+    ? '<div class="kpis4"><article class="kpi"><div class="k">이 시점</div><div class="v">M+' + b.month + '</div><div class="s">' + esc(b.at.name) + (b.at.id === "frame" ? " · 골조 " + b.floors + "/" + b.floorsAbove + "층" : "") + "</div></article>"
+      + '<article class="kpi"><div class="k">누적 공사비</div><div class="v">' + eokM(b.money.constr) + '</div><div class="s">자금 모델의 공사비 항목 ' + badge("가정") + "</div></article>"
+      + '<article class="kpi"><div class="k">누적 대출 인출</div><div class="v">' + eokM(b.money.draw) + '</div><div class="s">그때까지 브릿지·본PF 인출 ' + badge("가정") + "</div></article></div><p class='note' id='buildMoney'></p>"
+    : '<p class="warn">토지가가 있어야 공사비와 대출 인출이 계산됩니다. 단계 막대는 공사기간 ' + b.n + '개월 가정으로 그렸습니다.</p>';
+  return '<h2>공사 단계</h2><p class="lead">' + LABEL + '. 착공부터 준공까지입니다. 아래 막대는 자금 일정의 착공과 준공 사이에 있습니다.</p>'
+    + (miles ? '<div class="miles">' + miles + "</div>" : "")
+    + (b.sc ? '<p class="note">착공 M+' + b.sc.m_start + " · 준공 M+" + b.sc.m_complete + " · 공사 " + b.n + "개월. 토지 계약, 잔금·브릿지, 건축허가, 본PF, 영업, 리파이낸싱은 위 눈금입니다.</p>" : "")
+    + '<div class="gantt"><div class="grow head"><span>단계</span><span>착공 → 준공</span><span>개월</span></div>' + rows + "</div>"
+    + '<p class="note">' + esc(DURATION_NOTE) + (b.plan.matched ? "" : " 지금 입력 합은 " + b.plan.sumInput + "개월, 자금 일정의 공사는 " + b.n + "개월입니다.") + "</p>"
+    + '<label>시점 <input id="buildAt" type="range" min="0" max="' + b.n + '" step="1" value="' + Math.round(b.elapsed) + '"> <span id="buildLab">' + esc(b.at.name) + "</span></label>"
+    + money
+    + '<div id="viewSlot"></div><p class="note">한 손가락으로 돌리고, 두 손가락으로 확대합니다. 골조에서는 층이 올라가고, 외장 다음에 마감이 붙습니다. 층수와 바닥 크기는 바꾸지 않습니다.</p>';
 }
 
 function viewMoney() {
@@ -973,6 +1021,7 @@ document.addEventListener("click", (e) => {
     state.camLock = false;
     paint();
   }
+  if (act === "build-go") { state.buildAt = +t.dataset.at; state.camLock = true; paint(); }
   if (act === "pick-look") {
     state.lookId = t.dataset.id;
     state.lookCustom = null;
@@ -1031,6 +1080,7 @@ document.addEventListener("change", (e) => {
   else if (t.id === "lyCiv") { state.layers.civil = t.checked; paintPanel(); }
   else if (t.id === "sun") { state.sun = t.checked; show3d(true); }
   else if (t.id === "sunDate") { state.sunDate = t.value; show3d(true); }
+  else if (t.dataset && t.dataset.bm != null) { state.buildMonths[+t.dataset.bm] = Math.max(0, Math.round(+t.value || 0)); if (state.step === "air") paint(); }
   else if (t.name === "basisMode") { state.basisMode = t.value; if (state.step === "look") paintPanel(); }
   else if (t.id === "basisFile" && t.files && t.files[0]) { state.basisFileName = t.files[0].name; if (state.step === "look") paintPanel(); }
   else if (t.id === "refFile" && t.files && t.files[0]) readRefFile(t.files[0]);
@@ -1065,6 +1115,16 @@ document.addEventListener("input", (e) => {
   if (t.id === "explode") { state.explode = +t.value; show3d(true); }
   if (t.id === "section") { state.section = +t.value; show3d(true); }
   if (t.id === "sunHour") { state.sunHour = +t.value; const lab = document.getElementById("sunHourLab"); if (lab) lab.textContent = state.sunHour + "시"; show3d(true); }
+  if (t.id === "buildAt") {
+    state.buildAt = +t.value;
+    show3d(true);
+    const lab = document.getElementById("buildLab");
+    const b = currentBuild();
+    if (lab) lab.textContent = b.at.name + (b.at.id === "frame" ? " " + b.floors + "층" : "");
+    const box = document.getElementById("buildMoney");
+    if (box && b.money) box.innerHTML = "누적 공사비 " + eokM(b.money.constr) + " · 누적 대출 인출 " + eokM(b.money.draw);
+    return;
+  }
   if (t.id === "lookWarm") {
     state.lookWarm = +t.value;
     if (state.lookOn) {
