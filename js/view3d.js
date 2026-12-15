@@ -157,7 +157,7 @@ export function render3D(res, site, opts = {}) {
   content.clear();
   imageryToken += 1;
   const depth = opts.basementDepth ?? 4;
-  const model = buildModel(res, site, { basementDepth: depth, excavMargin: opts.excavMargin ?? 1 });
+  const model = buildModel(res, site, { basementDepth: depth, excavMargin: opts.excavMargin ?? 1, facade: opts.look?.facade || null });
   const showSun = opts.sun !== false;
   scene.background = new THREE.Color(opts.look?.sky ? hexOf(opts.look.sky) : 0xe7edf2);
   if (opts.look?.sun) sun.color = new THREE.Color(hexOf(opts.look.sun));

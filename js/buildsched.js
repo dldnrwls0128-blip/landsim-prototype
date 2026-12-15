@@ -61,7 +61,7 @@ export function stagePlan(months, nConstr) {
 }
 
 const FRAME = new Set(["SLAB", "WALL", "STAIR", "ELEV", "EXCAV", "RAMP"]);
-const SKIN = new Set([...FRAME, "WINDOW", "ROOF", "DOOR"]);
+const SKIN = new Set([...FRAME, "WINDOW", "ROOF", "DOOR", "LOUVER"]);
 const MEP = new Set([...SKIN, "MECH", "ELEC", "FIRE", "WATER", "SHAFT", "ODU", "GEN", "SEWER", "STORM"]);
 
 export function solidVisible(s, phase) {
