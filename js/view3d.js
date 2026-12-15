@@ -25,10 +25,72 @@ function hexOf(h) {
 function lookColor(layer, look) {
   if (!look) return null;
   if (layer === "WALL" || layer === "SLAB") return hexOf(look.wall);
-  if (layer === "WINDOW") return hexOf(look.glass);
+  if (layer === "WINDOW") return hexOf(look.frame || look.glassInk || look.glass);
   if (layer === "ROOF") return hexOf(look.roof);
   if (layer === "RETAIL" || layer === "LOBBY") return hexOf(look.base);
   return null;
+}
+const texCache = new Map();
+function facadeTexture(look) {
+  const key = (look.kind || "flat") + "|" + look.wall + "|" + (look.frame || "");
+  if (texCache.has(key)) return texCache.get(key);
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 128;
+  const g = c.getContext("2d");
+  const wall = look.wall || "#cccccc";
+  const line = look.wallInk || "#888888";
+  if (look.kind === "brick") {
+    g.fillStyle = look.frame || "#efe6d8";
+    g.fillRect(0, 0, 128, 128);
+    g.fillStyle = wall;
+    for (let row = 0; row < 8; row++) {
+      const off = row % 2 ? 16 : 0;
+      for (let col = -1; col < 4; col++) g.fillRect(col * 34 + off + 1, row * 16 + 1, 30, 13);
+    }
+  } else if (look.kind === "stone") {
+    g.fillStyle = wall;
+    g.fillRect(0, 0, 128, 128);
+    g.strokeStyle = line;
+    g.lineWidth = 1;
+    for (let y = 0; y < 128; y += 32) {
+      g.beginPath(); g.moveTo(0, y); g.lineTo(128, y); g.stroke();
+    }
+    for (let x = 0; x < 128; x += 42) {
+      g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 128); g.stroke();
+    }
+    g.fillStyle = "rgba(90,84,74,0.08)";
+    for (let i = 0; i < 40; i++) g.fillRect((i * 37) % 128, (i * 19) % 128, 3, 2);
+  } else if (look.kind === "metal") {
+    g.fillStyle = wall;
+    g.fillRect(0, 0, 128, 128);
+    g.fillStyle = look.roof || "#2a2622";
+    for (let x = 0; x < 128; x += 16) g.fillRect(x, 0, 3, 128);
+    g.fillStyle = "rgba(255,220,180,0.16)";
+    g.fillRect(0, 0, 128, 18);
+  } else {
+    g.fillStyle = wall;
+    g.fillRect(0, 0, 128, 128);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.repeat.set(look.kind === "metal" ? 1.2 : 2.4, look.kind === "brick" ? 3.2 : 2.2);
+  texCache.set(key, tex);
+  return tex;
+}
+function applyMood(look, showSun) {
+  if (!look || !showSun) {
+    hemi.color.set(0xfffaf3);
+    hemi.groundColor.set(0x8aa0b4);
+    hemi.intensity = showSun ? 1.05 : 1.45;
+    return;
+  }
+  hemi.color.set(hexOf(look.sky));
+  hemi.groundColor.set(hexOf(look.base || "#8aa0b4"));
+  if (look.kind === "stone") { hemi.intensity = 1.35; sun.intensity = 0.72; }
+  else if (look.kind === "metal") { hemi.intensity = 0.62; sun.intensity = 1.75; }
+  else { hemi.intensity = 0.9; sun.intensity = 1.4; }
 }
 function layerOn(layer, disc) {
   if (!disc) return true;
@@ -113,6 +175,7 @@ export function render3D(res, site, opts = {}) {
   sun.target.position.set(S.W / 2, Math.min(8, res.height * 0.3), S.D / 2);
   sun.target.updateMatrixWorld();
   if (showSun) aimSun(opts, real, S);
+  applyMood(opts.look, showSun);
   const rw = site.roadWidth || 6;
   const span = real ? 280 : 160;
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(span, span), mat(0xe4ebe4, 1, planes, 1));
@@ -149,11 +212,15 @@ export function render3D(res, site, opts = {}) {
     const color = s.layer === "UNIT" ? new THREE.Color(res.alt.color) : new THREE.Color(lookColor(s.layer, opts.look) ?? COLOR[s.layer] ?? 0xcccccc);
     const glass = s.layer === "WINDOW";
     const faint = s.layer === "UNIT" || s.layer === "EXCAV" || s.layer === "PARK";
-    const opacity = glass ? 0.38 : s.layer === "EXCAV" ? 0.35 : faint ? 0.55 : 1;
-    const rough = glass ? 0.15 : (opts.look && (s.layer === "WALL" || s.layer === "ROOF" || s.layer === "SLAB") ? opts.look.rough : 0.78);
+    const opacity = glass ? (opts.look ? 0.62 : 0.38) : s.layer === "EXCAV" ? 0.35 : (s.layer === "UNIT" && opts.look) ? 0.16 : faint ? 0.55 : 1;
+    const rough = glass ? (opts.look?.kind === "metal" ? 0.18 : 0.12) : (opts.look && (s.layer === "WALL" || s.layer === "ROOF" || s.layer === "SLAB") ? opts.look.rough : 0.78);
     const m = mat(color, opacity, planes, rough);
-    if (opts.look && (s.layer === "WALL" || s.layer === "ROOF")) m.metalness = opts.look.metal;
-    if (glass) { m.transparent = true; m.roughness = 0.08; m.metalness = 0.12; }
+    if (opts.look && s.layer === "WALL" && opts.look.kind) {
+      m.map = facadeTexture(opts.look);
+      m.color.set(0xffffff);
+    }
+    if (opts.look && (s.layer === "WALL" || s.layer === "ROOF")) m.metalness = s.layer === "ROOF" && opts.look.kind === "metal" ? opts.look.metal : (s.layer === "WALL" ? opts.look.metal : 0.04);
+    if (glass) { m.transparent = true; m.roughness = opts.look?.kind === "metal" ? 0.16 : 0.08; m.metalness = opts.look?.kind === "metal" ? 0.45 : 0.08; }
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, s.w), Math.max(0.05, s.h), Math.max(0.05, s.d)), m);
     const gap = (s.floor === 0 ? -1 : s.floor === 99 ? res.floors.length : s.floor === -1 ? -1 : s.floor - 1) * explode;
     mesh.position.set(s.x + s.w / 2, s.z + s.h / 2 + gap, s.y + s.d / 2);

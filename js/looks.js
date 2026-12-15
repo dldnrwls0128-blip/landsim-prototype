@@ -1,35 +1,50 @@
-// 참고 모습. 그림은 이 파일에 미리 그린 샘플입니다. 외부 이미지 생성은 호출하지 않습니다.
+// 참고 모습. 세 장은 당산동2가 11-5 가족호텔용으로 만들어 둔 생성 이미지입니다. 실제 건물 사진이 아닙니다.
 export const LOOKS = [
   {
     id: "brick",
     name: "따뜻한 벽돌",
-    mood: "오후 햇살, 적벽돌, 나무색 1층",
-    wall: "#c47b5a", wallInk: "#8a4b32", glass: "#f6e2c4", glassInk: "#a56b45",
-    roof: "#6b3a2a", base: "#e7c8a4", paper: "#fff8f3", sky: "#f4e6d4", sun: "#ffe0b8",
-    rough: 0.92, metal: 0.02,
+    mood: "낮 햇살, 적벽돌, 밝은 창틀",
+    image: "./img/looks/ref-brick.jpg",
+    kind: "brick",
+    floorsSeen: 7,
+    floorNote: "1층 로비를 포함해 세면 7단으로 보입니다. 기준은 8층입니다. 모형과 도면은 8층을 유지합니다.",
+    wall: "#b85c45", wallInk: "#8a3e2c", glass: "#c5d0d8", glassInk: "#efe6d8",
+    frame: "#efe6d8",
+    roof: "#8d4a38", base: "#d9d2c8", paper: "#fff8f3", sky: "#d7e6f4", sun: "#fff1d6",
+    rough: 0.9, metal: 0.02,
   },
   {
     id: "stone",
     name: "담백한 돌",
-    mood: "흐린 낮, 회백 돌, 옅은 유리",
-    wall: "#e6e0d4", wallInk: "#7d776e", glass: "#d5e3ea", glassInk: "#5e7380",
-    roof: "#9aa39f", base: "#d4cdc2", paper: "#f7f6f3", sky: "#e7eef2", sun: "#f7fbff",
-    rough: 0.78, metal: 0.04,
+    mood: "흐린 낮, 회백 돌, 어두운 창틀",
+    image: "./img/looks/ref-stone.jpg",
+    kind: "stone",
+    floorsSeen: 8,
+    floorNote: "",
+    wall: "#e4dfd6", wallInk: "#8a847a", glass: "#b7c4ce", glassInk: "#2f3640",
+    frame: "#2f3640",
+    roof: "#c8c2b8", base: "#d8d2c8", paper: "#f7f6f3", sky: "#e6e8ea", sun: "#f4f7fb",
+    rough: 0.82, metal: 0.03,
   },
   {
     id: "metal",
     name: "짙은 청동",
-    mood: "저녁 빛, 어두운 금속, 높은 유리",
-    wall: "#4e473f", wallInk: "#2c2824", glass: "#d7e6ee", glassInk: "#8aa0aa",
-    roof: "#2c3338", base: "#6e5d4c", paper: "#f3f0eb", sky: "#d5dde6", sun: "#fff1d6",
-    rough: 0.48, metal: 0.34,
+    mood: "저녁 빛, 청동 금속, 어두운 유리",
+    image: "./img/looks/ref-bronze.jpg",
+    kind: "metal",
+    floorsSeen: 7,
+    floorNote: "1층 로비를 포함해 세면 7단으로 보입니다. 기준은 8층입니다. 모형과 도면은 8층을 유지합니다.",
+    wall: "#6b5344", wallInk: "#3a3128", glass: "#8d7b6c", glassInk: "#3a3128",
+    frame: "#3a3128",
+    roof: "#2a2622", base: "#5c4636", paper: "#f3f0eb", sky: "#f0d5c0", sun: "#ffc48a",
+    rough: 0.4, metal: 0.62,
   },
 ];
 
 export const GEN_PLACEHOLDER = "이미지 생성 키를 넣는 자리입니다. 키를 저장해도 그림을 만들지 않습니다. 연결은 나중에 이 함수에 붙입니다.";
 
 export function requestGeneratedLooks(key) {
-  if (!key) return { ok: false, message: "키가 없습니다. 미리 그려 둔 샘플 그림 3장을 사용합니다." };
+  if (!key) return { ok: false, message: "키가 없습니다. 넣어 둔 생성 참고 이미지 3장을 사용합니다." };
   return { ok: false, message: "생성 서비스는 아직 연결하지 않았습니다. 키는 이 브라우저에만 남고, 새 그림은 만들지 않습니다." };
 }
 

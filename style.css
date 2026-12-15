@@ -88,6 +88,8 @@ table.t { width: 100%; border-collapse: collapse; background: #fff; font-size: 1
 .look-card { display: flex; flex-direction: column; gap: 4px; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px; }
 .look-card.on { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(31,78,121,.18); }
 .look-card svg, .look-card img, .compare img, .compare svg { width: 100%; height: auto; display: block; }
+.look-card img { height: 280px; object-fit: cover; object-position: center top; background: #efe8dc; }
+.compare figure img { height: auto; max-height: 72vh; object-fit: contain; }
 .compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: start; }
 .compare .view3d.live { height: 42vh; }
 details.panel summary { cursor: pointer; font-weight: 700; }

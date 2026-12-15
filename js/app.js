@@ -7,7 +7,7 @@ import { lookupVworld } from "./lookup.js";
 import { SIGUNGU, DONGS, REGION_SOURCE } from "./regions.js";
 import { SOURCES, loadParcels, saveParcels, upsertParcels, collect } from "./collect.js";
 import { CONTEXT_SOURCES, loadSurround, mountRoadview } from "./surround.js";
-import { LOOKS, GEN_PLACEHOLDER, requestGeneratedLooks, tintLook, referenceSvg, paletteFromPixels } from "./looks.js";
+import { LOOKS, GEN_PLACEHOLDER, requestGeneratedLooks, tintLook, paletteFromPixels } from "./looks.js";
 import { splitCost, civilQuantities, indexFactor } from "./cost.js";
 import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel, operatingYear } from "./pf.js";
 import { configsFor, blendedAdr, weeklyAdr } from "./pf_adapt.js";
@@ -707,12 +707,15 @@ function viewLook() {
       + '<button type="button" class="btn primary" id="basisNext">이 기준으로 다음</button>';
   } else if (flow === 2) {
     const cards = LOOKS.map((look) => '<button type="button" class="look-card' + (state.lookId === look.id && !state.lookCustom ? " on" : "") + '" data-act="pick-look" data-id="' + look.id + '">'
-      + referenceSvg(look, { floors: r.floorsAbove })
-      + '<b>' + esc(look.name) + '</b><span class="note">' + esc(look.mood) + "</span></button>").join("");
+      + '<img alt="생성된 참고 이미지 ' + esc(look.name) + '" src="' + look.image + '">'
+      + '<b>' + esc(look.name) + '</b><span class="badge as">생성된 참고 이미지</span>'
+      + '<span class="note">' + esc(look.mood) + " · 실제 건물 사진이 아닙니다.</span>"
+      + (look.floorNote ? '<span class="warn">' + esc(look.floorNote) + "</span>" : '<span class="note">1층 로비를 포함해 8단으로 보여, 기준 층수와 같습니다.</span>')
+      + "</button>").join("");
     const upload = state.lookCustom
       ? '<div class="look-card on"><img alt="올린 참고 그림" src="' + state.lookCustom.src + '"><b>올린 그림</b><span class="note">색만 추정했습니다. 형태와 층수는 읽지 않았습니다.</span></div>'
       : "";
-    body = '<h2>2. 참고 그림을 고릅니다</h2><p class="lead">세 장은 당산동2가 11-5 흐름을 위해 미리 그린 샘플입니다. 사진이 아니고, 생성 모델이 만든 이미지도 아닙니다. 층 칸 수는 지금 기준 ' + r.floorsAbove + '층을 그대로 그렸습니다. 바닥 크기와 법규 숫자는 그림이 바꾸지 않습니다.</p>'
+    body = '<h2>2. 참고 그림을 고릅니다</h2><p class="lead">' + LABEL + '. 세 장은 당산동2가 11-5 가족호텔용으로 만들어 둔 생성 참고 이미지입니다. 실제 건물 사진이 아닙니다. 바닥 크기와 법규 숫자, 그리고 모형 층수 ' + r.floorsAbove + '층은 그림이 바꾸지 않습니다.</p>'
       + '<div class="look-grid">' + cards + "</div>"
       + '<div class="row"><label>내 참고 그림 올리기 <input id="refFile" type="file" accept="image/*"></label></div>'
       + (upload ? '<div class="look-grid">' + upload + "</div>" : "")
@@ -722,7 +725,7 @@ function viewLook() {
       + '<button type="button" class="btn primary" id="lookNext">이 그림으로 입히기</button>';
   } else if (flow === 3) {
     const look = activeLook();
-    body = '<h2>3. 고른 모습을 입힙니다</h2><p class="lead">' + esc(look ? look.name : "") + '의 벽 색, 유리 색, 지붕 색, 빛만 바꿉니다. 층수 ' + r.floorsAbove + "층, 높이 " + n1(r.height) + "m, 바닥 " + n1(r.footprint) + '㎡, 실 배치는 기준 그대로입니다.</p>'
+    body = '<h2>3. 고른 모습을 입힙니다</h2><p class="lead">' + esc(look ? look.name : "") + '의 외벽 결, 창틀 톤, 빛의 분위기를 옮깁니다. 층수 ' + r.floorsAbove + "층, 높이 " + n1(r.height) + "m, 바닥 " + n1(r.footprint) + '㎡, 실 배치는 기준 그대로입니다.</p>'
       + (state.lookCustom ? '<p class="warn">올린 그림의 층수·형태가 기준과 달라도, 도면과 3D는 기준을 유지합니다. 그림에서 읽은 것은 색뿐입니다.</p>' : "")
       + '<label>따뜻함 <input id="lookWarm" type="range" min="-1" max="1" step="0.1" value="' + state.lookWarm + '"></label>'
       + '<div class="compare"><div class="plan" id="lookSheet"></div><div id="viewSlot"></div></div>'
@@ -731,17 +734,22 @@ function viewLook() {
   } else {
     const look = state.lookCustom || LOOKS.find((l) => l.id === state.lookId);
     const ref = look && look.uploaded && look.src
-      ? '<img alt="고른 참고 그림" src="' + look.src + '">'
-      : referenceSvg(look || LOOKS[0], { floors: r.floorsAbove });
+      ? '<img alt="올린 참고 그림" src="' + look.src + '">'
+      : '<img alt="생성된 참고 이미지 ' + esc(look ? look.name : "") + '" src="' + (look && look.image ? look.image : "") + '">';
+    const floorLine = look && look.floorsSeen && look.floorsSeen !== r.floorsAbove
+      ? "이 그림은 1층 로비를 넣어 세면 " + look.floorsSeen + "단으로 보입니다. 기준은 " + r.floorsAbove + "층입니다. 모형과 도면은 " + r.floorsAbove + "층을 유지하고, 그림에 맞춰 층수를 바꾸지 않습니다."
+      : (look && look.uploaded
+        ? "올린 그림의 층 단은 세지 않습니다. 모형은 기준 " + r.floorsAbove + "층을 유지합니다."
+        : "이 그림은 1층 로비를 넣어 세면 " + r.floorsAbove + "단으로, 기준 층수와 같습니다. 치수는 그림이 아니라 기준을 따릅니다.");
     const diffs = [
       "층수 " + r.floorsAbove + "층, 높이 " + n1(r.height) + "m, 바닥 " + n1(r.footprint) + "㎡, " + r.unitCount + (r.alt.use === "숙박" ? "실" : "세대") + " 는 1단계 기준 그대로입니다.",
-      "벽·유리·지붕 색과 하늘 빛만 고른 모습을 따릅니다.",
-      "그림 속 나무, 이웃 블록, 로비 가구는 장식입니다. 도면과 3D에는 넣지 않았습니다.",
+      floorLine,
+      "외벽 결, 창틀 톤, 빛의 분위기는 고른 그림을 따릅니다. 창 개수와 실 배치는 기준 모형 그대로입니다.",
+      "그림 속 이웃 건물, 나무, 도로, 실내 가구는 넣지 않았습니다.",
       state.basisMode === "sampleDrawing" ? "샘플 도면의 10층·53실과 이 모형의 " + r.floorsAbove + "층·" + r.unitCount + "실이 다릅니다. 만든 결과물은 계산 쪽을 유지합니다." : "",
-      state.lookCustom ? "올린 그림에서는 색만 가져왔습니다. 사진 속 매스와 다르면 기준 매스를 유지합니다." : "준비된 그림의 층 칸 수는 기준 층수와 같게 그렸습니다. 그래도 치수 도면은 아닙니다.",
     ].filter(Boolean);
     body = '<h2>4. 기준 결과와 참고 그림을 나란히 봅니다</h2><p class="lead">' + LABEL + '.</p>'
-      + '<div class="compare"><figure class="panel"><figcaption>고른 참고</figcaption>' + ref + '</figure><div><div id="viewSlot"></div><div class="plan" id="lookSheet"></div></div></div>'
+      + '<div class="compare"><figure class="panel"><figcaption>고른 참고' + (look && look.uploaded ? "" : " · 생성된 참고 이미지") + '</figcaption>' + ref + '</figure><div><div id="viewSlot"></div></div></div>'
       + "<ul>" + diffs.map((d) => "<li>" + esc(d) + "</li>").join("") + "</ul>"
       + '<div class="row"><button type="button" class="btn" data-act="look-go" data-n="2">다른 그림 고르기</button><button type="button" class="btn" data-act="look-go" data-n="3">색 다시 맞추기</button></div>';
   }
@@ -752,7 +760,7 @@ function viewPlan() {
   const r = cur();
   const floors = r.floors.map((f, i) => '<option value="' + (i + 1) + '"' + (i + 1 === state.floor ? " selected" : "") + ">" + esc(f.name) + (f.layout ? " (" + f.layout.units.length + (r.alt.use === "숙박" ? "실" : "세대") + ")" : "") + "</option>").join("");
   const sheets = [["plan", "평면도"], ["site", "배치도"], ["section", "단면도"], ["basement", "지하층"], ["roof", "옥상"]];
-  return '<h2>도면 ' + esc(r.alt.name) + '</h2><p class="lead">' + LABEL + '. 벽 두께, 문·창, 계단·엘리베이터, 치수, 축, 방위, 스케일바를 넣었습니다. 설비·토목은 자리 표시이며 법정 최소 면적이 아닙니다.' + (state.lookOn ? " 색만 고른 참고 모습을 따릅니다. 치수는 그대로입니다." : "") + "</p>"
+  return '<h2>도면 ' + esc(r.alt.name) + '</h2><p class="lead">' + LABEL + '. 벽 두께, 문·창, 계단·엘리베이터, 치수, 축, 방위, 스케일바를 넣었습니다. 설비·토목은 자리 표시이며 법정 최소 면적이 아닙니다.' + (state.lookOn ? " 색은 고른 참고 모습을 따릅니다. 치수와 층수는 그대로입니다." : "") + "</p>"
     + '<div class="row">' + sheets.map(([id, name]) => '<button type="button" class="btn' + (state.sheet === id ? " on" : "") + '" data-act="sheet" data-sheet="' + id + '">' + name + "</button>").join("")
     + (state.sheet === "plan" ? '<select id="floorSel">' + floors + "</select>" : "")
     + '</div><div class="checks"><label><input type="checkbox" id="lyMep"' + (state.layers.mep ? " checked" : "") + "> 전기·기계·소방</label><label><input type=\"checkbox\" id=\"lyCiv\"" + (state.layers.civil ? " checked" : "") + "> 토목·오수·우수·램프</label></div>"
