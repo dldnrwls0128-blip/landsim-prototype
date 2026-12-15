@@ -4,6 +4,8 @@ import { toSVG, toDXF, sheetPrimitives, allFloorsPrimitives } from "./drawing.js
 import { PRESETS, ACTUAL_HOTEL } from "./presets.js";
 import { init3D, render3D, snapshot } from "./view3d.js";
 import { lookupVworld } from "./lookup.js";
+import { SIGUNGU, DONGS, REGION_SOURCE } from "./regions.js";
+import { SOURCES, loadParcels, saveParcels, upsertParcels, collect } from "./collect.js";
 import { splitCost, civilQuantities, indexFactor } from "./cost.js";
 import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel, operatingYear } from "./pf.js";
 import { configsFor, blendedAdr, weeklyAdr } from "./pf_adapt.js";
@@ -17,13 +19,13 @@ const eokM = (v) => (v / 100).toLocaleString("ko-KR", { maximumFractionDigits: 1
 const n1 = (v) => (Math.round(v * 10) / 10).toLocaleString("ko-KR");
 const pct = (v) => (v == null || Number.isNaN(v) ? "—" : (v * 100).toFixed(1) + "%");
 const badge = (s) => {
-  const cls = s === "도면 확인" || s === "공개자료 확인" || s === "출처" || String(s).startsWith("확인됨") ? "ok" : s === "가정" || s === "추정" || s === "제안" ? "as" : "need";
+  const cls = s === "도면 확인" || s === "공개자료 확인" || s === "출처" || String(s).startsWith("확인됨") ? "ok" : s === "가정" || s === "추정" || s === "제안" || s === "예시 데이터" ? "as" : "need";
   return '<span class="badge ' + cls + '">' + esc(s) + "</span>";
 };
 const tip = (t) => '<span class="tip" tabindex="0">?<span class="tipbox">' + esc(t) + "</span></span>";
 
 const STEPS = [
-  ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "수익·자금"], ["plan", "도면"], ["3d", "3D"], ["report", "보고서"],
+  ["list", "필지"], ["site", "대지"], ["rules", "법규"], ["cmp", "대안"], ["money", "자금"], ["plan", "도면"], ["3d", "3D"], ["report", "보고"],
 ];
 const HELP = {
   address: "지번까지 적으면 어떤 땅인지 구분됩니다.",
@@ -78,6 +80,8 @@ const state = {
   sunHour: 15,
   showRooms: false,
   isolate: 0,
+  parcels: [],
+  parcelUi: { lawd: "11560", dong: "1156011200", jimok: "", areaMin: "", areaMax: "", zone: "", from: "2026-10", to: "2026-12", auto: false, msg: "" },
   pf: null,
   sens: null,
   pfAlt: null,
@@ -313,7 +317,7 @@ function paintSteps() {
 }
 
 function paintPanel() {
-  const fn = { site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, "3d": view3d, report: viewReport }[state.step];
+  const fn = { list: viewParcels, site: viewSite, rules: viewRules, cmp: viewCmp, money: viewMoney, plan: viewPlan, "3d": view3d, report: viewReport }[state.step];
   $("#panel").innerHTML = fn();
   if (state.step === "plan") $("#sheet").innerHTML = toSVG(filterSheet(sheetPrimitives(cur(), siteObj(), state.sheet, { floorIndex: state.floor - 1, basementDepth: +state.risk.depth || 0 })));
 }
@@ -328,6 +332,40 @@ function filterSheet(P) {
     arcs: (P.arcs || []).filter((r) => keep(r.layer)), circles: (P.circles || []).filter((r) => keep(r.layer)),
     texts: P.texts.filter((r) => keep(r.layer)), dims: P.dims,
   };
+}
+
+function viewParcels() {
+  const ui = state.parcelUi;
+  const dongs = DONGS[ui.lawd] || [];
+  const gu = SIGUNGU.map((g) => '<option value="' + g.code + '"' + (g.code === ui.lawd ? " selected" : "") + ">" + esc(g.name) + "</option>").join("");
+  const dongOpt = '<option value="">전체 법정동</option>' + dongs.map((d) => '<option value="' + d.code + '"' + (d.code === ui.dong ? " selected" : "") + ">" + esc(d.name) + "</option>").join("");
+  const zones = '<option value="">전체</option>' + Object.keys(ZONES).map((z) => '<option' + (z === ui.zone ? " selected" : "") + ">" + esc(z) + "</option>").join("");
+  const rows = state.parcels.map((p) => {
+    const price = p.landPrice && p.landPrice.v !== "" && p.landPrice.v != null ? eok(p.landPrice.v) : "—";
+    return "<tr><td>" + esc(p.address?.v || "") + "<div class='note'>" + badge(p.kind === "예시 데이터" ? "예시 데이터" : "공개자료 확인") + " " + esc(p.kind || "") + (p.share ? " · 지분" : "") + "</div></td>"
+      + "<td>" + (p.area?.v ?? "—") + " " + badge(p.area?.s || "확인 필요") + "</td>"
+      + "<td>" + esc(p.jimok?.v || "—") + " " + badge(p.jimok?.s || "확인 필요") + "</td>"
+      + "<td>" + esc(p.zone?.v || "—") + " " + badge(p.zone?.s || "확인 필요") + "</td>"
+      + "<td>" + price + " " + badge(p.landPrice?.s || "확인 필요") + "<div class='note'>" + esc(p.deal?.v || "거래일 없음") + "</div></td>"
+      + "<td class='note'>" + esc(p.source || "") + "<br>" + esc(p.fetchedAt || "조회 전") + "</td>"
+      + "<td><button type='button' class='btn primary' data-act='use-parcel' data-id='" + esc(p.id) + "'>사업성 보기</button> <button type='button' class='btn' data-act='drop-parcel' data-id='" + esc(p.id) + "'>빼기</button></td></tr>";
+  }).join("");
+  const srcRows = SOURCES.map((s) => "<tr><td>" + esc(s.name) + "</td><td class='note'><a href='" + s.url + "' target='_blank' rel='noopener'>출처</a><br>" + esc(s.endpoint) + "</td><td>" + esc(s.key) + "</td><td class='note'>" + esc(s.cors) + " " + esc(s.note) + "</td></tr>").join("");
+  return '<h2>매물·필지 목록</h2><p class="lead">' + LABEL + '. 상업 매물 사이트는 긁지 않습니다. 키가 없으면 예시 데이터(내장 샘플 1필지)만 등록할 수 있습니다.</p>'
+    + '<div class="row"><label>시군구 <select id="lawd">' + gu + '</select></label><label>법정동 <select id="dong">' + dongOpt + '</select></label></div>'
+    + '<div class="row"><label>지목 <input id="jimok" placeholder="비우면 전체" value="' + esc(ui.jimok) + '" style="width:90px"></label>'
+    + '<label>면적 <input id="amin" type="number" placeholder="최소" value="' + esc(ui.areaMin) + '" style="width:80px"> ~ <input id="amax" type="number" placeholder="최대" value="' + esc(ui.areaMax) + '" style="width:80px"> ㎡</label>'
+    + '<label>용도지역 <select id="zfilter">' + zones + '</select></label></div>'
+    + '<div class="row"><label>거래기간 <input id="dfrom" type="month" value="' + esc(ui.from) + '"> ~ <input id="dto" type="month" value="' + esc(ui.to) + '"></label>'
+    + '<button type="button" class="btn primary" id="refreshParcels">지금 갱신</button>'
+    + '<label><input type="checkbox" id="autoRefresh"' + (ui.auto ? " checked" : "") + '> 이 화면을 연 동안 10분마다 갱신</label></div>'
+    + '<div class="row">공공데이터포털 키 <input id="dataKey" type="password" autocomplete="off" placeholder="본인 키" style="width:220px"> 브이월드 키 <input id="vkey2" type="password" autocomplete="off" placeholder="본인 키" style="width:180px"> 도메인 <input id="vdomain2" placeholder="등록 도메인" style="width:140px"></div>'
+    + '<p class="note">키는 이 브라우저에만 저장됩니다. 소스 코드에는 넣지 않습니다. ' + esc(REGION_SOURCE) + '</p>'
+    + (ui.msg ? '<p class="warn">' + esc(ui.msg) + '</p>' : '')
+    + '<table class="t"><tr><th>필지</th><th>면적</th><th>지목</th><th>용도지역</th><th>금액</th><th>출처·조회일시</th><th></th></tr>'
+    + (rows || '<tr><td colspan="7">아직 없습니다. 지금 갱신을 누르면, 키가 없을 때는 예시 데이터 1건만 등록됩니다.</td></tr>')
+    + '</table>'
+    + '<h3>쓰는 자료</h3><table class="t"><tr><th>자료</th><th>주소</th><th>키</th><th>브라우저에서</th></tr>' + srcRows + '</table>';
 }
 
 function viewSite() {
@@ -620,7 +658,88 @@ function summaryText() {
   return lines.join("\n");
 }
 
+function siteReady() {
+  const f = state.fields;
+  return f && +f.area?.v > 0 && +f.frontage?.v > 0 && f.zone?.v;
+}
+function parcelFilters() {
+  const dong = (DONGS[state.parcelUi.lawd] || []).find((d) => d.code === state.parcelUi.dong);
+  return {
+    lawd: state.parcelUi.lawd,
+    dongCode: state.parcelUi.dong,
+    umd: dong ? dong.name : "",
+    jimok: (state.parcelUi.jimok || "").trim(),
+    areaMin: state.parcelUi.areaMin,
+    areaMax: state.parcelUi.areaMax,
+    zone: state.parcelUi.zone,
+    from: state.parcelUi.from,
+    to: state.parcelUi.to,
+  };
+}
+function readParcelForm() {
+  const g = (id) => document.getElementById(id);
+  if (!g("lawd")) return;
+  state.parcelUi.lawd = g("lawd").value;
+  state.parcelUi.dong = g("dong").value;
+  state.parcelUi.jimok = g("jimok").value;
+  state.parcelUi.areaMin = g("amin").value;
+  state.parcelUi.areaMax = g("amax").value;
+  state.parcelUi.zone = g("zfilter").value;
+  state.parcelUi.from = g("dfrom").value;
+  state.parcelUi.to = g("dto").value;
+  const key = g("dataKey").value.trim();
+  const vk = g("vkey2").value.trim();
+  const domain = g("vdomain2").value.trim();
+  if (key) localStorage.setItem("dataGoKrKey", key);
+  if (vk) localStorage.setItem("vworldKey", vk);
+  if (domain) localStorage.setItem("vworldDomain", domain);
+}
+async function refreshParcels() {
+  readParcelForm();
+  state.parcelUi.msg = "조회 중…";
+  if (state.step === "list") paintPanel();
+  try {
+    const out = await collect(parcelFilters(), {
+      dataKey: localStorage.getItem("dataGoKrKey") || "",
+      vkey: localStorage.getItem("vworldKey") || "",
+      domain: localStorage.getItem("vworldDomain") || "",
+    });
+    const merged = upsertParcels(state.parcels, out.incoming);
+    state.parcels = merged.list;
+    saveParcels(state.parcels);
+    state.parcelUi.msg = out.messages.join(" ") + " 새로 " + merged.added + "건, 목록 " + state.parcels.length + "건.";
+  } catch (err) {
+    state.parcelUi.msg = "조회 실패: " + err.message + " 값은 바꾸지 않았습니다.";
+  }
+  if (state.step === "list") paintPanel();
+}
+function openParcel(id) {
+  const p = state.parcels.find((x) => x.id === id);
+  if (!p) return;
+  loadPreset("blank");
+  for (const k of ["address", "area", "zone", "landPrice", "heightLimit", "frontage", "roadWidth", "northIsRear", "officialPrice"]) {
+    const f = p[k];
+    if (!f) continue;
+    if (k === "zone" && f.v && !ZONES[f.v]) {
+      state.fields.zone = { v: "", s: "확인 필요", src: "받은 용도지역 '" + f.v + "' 이 화면 목록에 없습니다." };
+      continue;
+    }
+    if (f.v === "" || f.v == null) state.fields[k] = { v: f.v, s: f.s || "확인 필요", src: f.src || "" };
+    else state.fields[k] = { v: f.v, s: f.s, src: f.src };
+  }
+  state.userPicked = true;
+  state.extra = (p.kind === "예시 데이터" ? "예시 데이터에서 불러왔습니다. 실거래가 아닙니다. " : "실거래 목록에서 불러왔습니다. ") + (p.landUsePlan?.v ? "토지이용계획: " + p.landUsePlan.v : "");
+  state.step = +state.fields.frontage.v > 0 && ZONES[state.fields.zone.v] ? "cmp" : "site";
+  recompute();
+}
+let parcelTimer = 0;
+function armParcelTimer() {
+  clearInterval(parcelTimer);
+  if (!state.parcelUi.auto) return;
+  parcelTimer = setInterval(() => { refreshParcels(); }, 10 * 60 * 1000);
+}
 function recompute() {
+  if (!siteReady()) { state.results = []; state.pf = null; paint(); return; }
   state.results = ALTERNATIVES.map((a) => evaluate(siteObj(), a));
   if (!state.results.some((r) => r.alt.id === state.selected)) state.selected = state.results[0].alt.id;
   schedulePf();
@@ -632,6 +751,12 @@ document.addEventListener("click", (e) => {
   if (!t) return;
   const act = t.dataset.act;
   if (act === "step") { state.step = t.dataset.step; paint(); }
+  if (act === "use-parcel") openParcel(t.dataset.id);
+  if (act === "drop-parcel") {
+    state.parcels = state.parcels.filter((p) => p.id !== t.dataset.id);
+    saveParcels(state.parcels);
+    if (state.step === "list") paintPanel();
+  }
   if (act === "alt") { state.userPicked = true; state.selected = t.dataset.alt; state.pfAlt = t.dataset.alt; state.strategy = "operate_direct"; state.floor = 2; state.sens = null; paint(); }
   if (act === "strategy") { state.strategy = t.dataset.sid; state.pfAlt = t.dataset.alt; state.selected = t.dataset.alt; if (state.step === "money") paintPanel(); paintDash(); }
   if (act === "sheet") { state.sheet = t.dataset.sheet; paintPanel(); }
@@ -680,6 +805,15 @@ document.addEventListener("change", (e) => {
   else if (t.id === "sun") { state.sun = t.checked; show3d(true); }
   else if (t.id === "rooms") { state.showRooms = t.checked; show3d(true); }
   else if (t.id === "isolate") { state.isolate = +t.value; show3d(true); }
+  else if (t.id === "lawd") { state.parcelUi.lawd = t.value; state.parcelUi.dong = ""; if (state.step === "list") paintPanel(); }
+  else if (t.id === "dong") state.parcelUi.dong = t.value;
+  else if (t.id === "jimok") state.parcelUi.jimok = t.value;
+  else if (t.id === "amin") state.parcelUi.areaMin = t.value;
+  else if (t.id === "amax") state.parcelUi.areaMax = t.value;
+  else if (t.id === "zfilter") state.parcelUi.zone = t.value;
+  else if (t.id === "dfrom") state.parcelUi.from = t.value;
+  else if (t.id === "dto") state.parcelUi.to = t.value;
+  else if (t.id === "autoRefresh") { state.parcelUi.auto = t.checked; armParcelTimer(); }
 });
 let landTimer = 0;
 document.addEventListener("input", (e) => {
@@ -704,6 +838,7 @@ document.addEventListener("input", (e) => {
 document.addEventListener("click", (e) => {
   const id = e.target.id;
   if (id === "lookupBtn") doLookup();
+  if (id === "refreshParcels") refreshParcels();
   if (id === "dxfBtn") download(toDXF(currentSheet()), fname("dxf"), "application/dxf");
   if (id === "dxfAllBtn") download(toDXF(allFloorsPrimitives(cur(), siteObj(), { basementDepth: +state.risk.depth || 0 })), fname("dxf"), "application/dxf");
   if (id === "svgBtn") download($("#sheet").innerHTML, fname("svg"), "image/svg+xml");
@@ -761,6 +896,7 @@ async function doLookup() {
   } catch (err) { $("#lookupMsg").textContent = "자동 조회 실패: " + err.message; }
 }
 
+state.parcels = loadParcels();
 loadPreset(state.preset in PRESETS ? state.preset : "dangsan");
 init3D($("#view3d"));
 const vkey = $("#vkey");
