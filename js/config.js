@@ -198,5 +198,5 @@ export const PF_DEFAULTS = {
   refinance: { enabled: true, months_after_open: 12, ltv_max: 0.6, dscr_min: 1.25, rate_pa: 0.06, fee_pct: 0.01, amort_years: 25 },
   fees: { design_fee_pct: 0.04, supervision_fee_pct: 0.02, completion_tax_pct: 0.032, completion_guarantee_fee_pct_of_construction: 0.01, trust_fee_upfront: 100, trust_fee_monthly: 4, ga_monthly: 12, retention_pct: 0.05, retention_release_months: 3, brokerage_etc_pct: 0.005 },
   exampleLandMillion: 8000,
-  exampleLandNote: "8,000백만원(80억)은 매입가가 비어 있을 때 화면을 돌려 보기 위한 예시입니다. 당산동 대지의 실제 매입가·공시지가가 아닙니다.",
+  exampleLandNote: "8,000백만원(80억)은 매입가 칸이 비어 있을 때만 쓰는 예시입니다. 당산동2가 11-5 샘플은 사용자 제공 토지비 50억을 씁니다.",
 };

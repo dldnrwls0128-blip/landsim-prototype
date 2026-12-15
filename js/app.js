@@ -17,7 +17,7 @@ const eokM = (v) => (v / 100).toLocaleString("ko-KR", { maximumFractionDigits: 1
 const n1 = (v) => (Math.round(v * 10) / 10).toLocaleString("ko-KR");
 const pct = (v) => (v == null || Number.isNaN(v) ? "—" : (v * 100).toFixed(1) + "%");
 const badge = (s) => {
-  const cls = s === "도면 확인" || s === "공개자료 확인" || s === "출처" ? "ok" : s === "가정" || s === "추정" || s === "제안" ? "as" : "need";
+  const cls = s === "도면 확인" || s === "공개자료 확인" || s === "출처" || String(s).startsWith("확인됨") ? "ok" : s === "가정" || s === "추정" || s === "제안" ? "as" : "need";
   return '<span class="badge ' + cls + '">' + esc(s) + "</span>";
 };
 const tip = (t) => '<span class="tip" tabindex="0">?<span class="tipbox">' + esc(t) + "</span></span>";
@@ -41,7 +41,7 @@ const FIELDS = [
   ["roadWidth", "앞 도로 폭(m)", "number"], ["heightLimit", "최고높이(m, 0이면 없음)", "number"], ["northIsRear", "북쪽 땅이 건물 뒤쪽", "bool"],
   ["landPrice", "토지 매입가(원)", "number"], ["officialPrice", "개별공시지가(원/㎡)", "number"],
 ];
-const STATUS = ["도면 확인", "공개자료 확인", "가정", "확인 필요"];
+const STATUS = ["확인됨(사용자 제공)", "도면 확인", "공개자료 확인", "가정", "확인 필요"];
 
 const qs = new URLSearchParams(location.search);
 const state = {
@@ -252,8 +252,8 @@ function paintDash() {
   const example = landIsExample();
   const landVal = landEokShown();
   const prompt = example
-    ? '<p class="prompt">가정값 80억 — 실제 매입가를 넣으세요. 숫자를 바꾸면 바로 다시 계산합니다.</p>'
-    : '<p class="note">넣은 매입가로 계산 중입니다. ' + badge("가정") + "</p>";
+    ? '<p class="prompt">매입가가 비어 있습니다. 숫자를 넣으면 바로 다시 계산합니다.</p>'
+    : '<p class="note">' + (state.fields.landPrice.s === "확인됨(사용자 제공)" ? "사용자 제공 토지비입니다. 숫자를 바꾸면 다시 계산하고 상태는 가정으로 바뀝니다." : "넣은 매입가로 계산 중입니다.") + "</p>";
   $("#dash").innerHTML = '<div class="landbox"><div><div class="k">토지 매입가</div><div class="v"><input id="landEok" type="number" step="1" min="0" value="' + (Number.isFinite(landVal) ? landVal : "") + '"> 억 원 ' + badge(example ? "가정" : (state.fields.landPrice.s || "가정")) + "</div>" + prompt + "</div>"
     + '<div class="note">이 돈은 사업비에 들어가고, 준공 후 남는 대출의 크기와 매년 손에 남는 돈을 바꿉니다.</div></div>'
     + opsPanel(r, opsRow, best);
@@ -353,7 +353,7 @@ function viewSite() {
     + '<div class="row"><label>샘플 <select id="presetSel">' + Object.entries(PRESETS).map(([k, p]) => '<option value="' + k + '"' + (k === state.preset ? " selected" : "") + ">" + esc(p.label) + "</option>").join("") + "</select></label></div>"
     + (state.extra ? '<p class="warn">' + esc(state.extra) + "</p>" : "")
     + '<div class="fields">' + rows + "</div>"
-    + '<p class="warn">매입가가 0이면 단순 비교는 잔여 토지가치로 합니다. 수익·자금의 월별 모델은 예시 토지가(80억, 가정)로 따로 돌릴 수 있습니다.</p>'
+    + '<p class="warn">당산동 샘플 토지비는 사용자 제공 50억입니다. 다른 땅에서 매입가가 0이면 단순 비교는 잔여 토지가치로 하고, 자금 모델은 비워 둔 예시값으로만 돌릴 수 있습니다.</p>'
     + '<details class="noprint"><summary>자동 조회와 단가</summary>'
     + '<div class="row">브이월드 키 <input id="vkey" size="28" placeholder="본인 키"> 도메인 <input id="vdomain" size="18" placeholder="등록 도메인"> <button class="btn" id="lookupBtn" type="button">지번 조회</button> <span id="lookupMsg" class="note">키가 없으면 수동 입력입니다. 키는 이 브라우저에만 저장됩니다.</span></div>'
     + '<h3>공사비·매출 단가 ' + badge("가정") + "</h3><table class='t'><tr><th>대안</th><th>공사비(원/㎡)</th><th>매출</th><th></th></tr>" + econ + "</table>"
@@ -641,7 +641,7 @@ document.addEventListener("change", (e) => {
   if (t.dataset.k) {
     const k = t.dataset.k;
     state.fields[k].v = t.type === "checkbox" ? t.checked : t.type === "number" ? +t.value : t.value;
-    if (String(state.fields[k].s).endsWith("확인")) state.fields[k].s = "확인 필요";
+    if (String(state.fields[k].s).endsWith("확인") || String(state.fields[k].s).startsWith("확인됨")) state.fields[k].s = "확인 필요";
     state.fields[k].src = "사용자 수정값";
     recompute();
   } else if (t.dataset.s) { state.fields[t.dataset.s].s = t.value; paint(); }
