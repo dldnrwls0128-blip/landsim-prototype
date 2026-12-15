@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { buildModel, modelSolids } from "./geom.js";
+import { solarAzAlt } from "./surround.js";
 
 let renderer, scene, camera, controls, world, content, host, sun, hemi;
 
@@ -50,6 +51,7 @@ export function init3D(el) {
   sun.shadow.mapSize.set(2048, 2048);
   Object.assign(sun.shadow.camera, { left: -40, right: 50, top: 40, bottom: -40, near: 1, far: 180 });
   scene.add(sun);
+  scene.add(sun.target);
   world = new THREE.Group();
   scene.add(world);
   content = new THREE.Group();
@@ -74,20 +76,19 @@ function mat(color, opacity, planes, rough = 0.72) {
   });
 }
 
+let imageryToken = 0;
+
 export function render3D(res, site, opts = {}) {
   if (!content) return;
   content.clear();
+  imageryToken += 1;
   const depth = opts.basementDepth ?? 4;
   const model = buildModel(res, site, { basementDepth: depth, excavMargin: opts.excavMargin ?? 1 });
   const showSun = opts.sun !== false;
   sun.castShadow = showSun;
   sun.intensity = showSun ? 1.55 : 0.15;
   hemi.intensity = showSun ? 1.05 : 1.45;
-  if (showSun) {
-    const hour = opts.sunHour ?? 15;
-    const az = ((hour - 12) / 6) * 1.1;
-    sun.position.set(Math.sin(az) * 46, 26 + Math.cos((hour - 12) / 7) * 18, Math.cos(az) * 38);
-  }
+  const real = opts.sceneMode === "context" && opts.surround?.ok;
   const cut = opts.section == null ? 1 : opts.section;
   const planes = [];
   if (cut < 0.985) {
@@ -95,18 +96,28 @@ export function render3D(res, site, opts = {}) {
     planes.push(new THREE.Plane(new THREE.Vector3(-1, 0, 0), x));
   }
   const S = res.site;
+  sun.target.position.set(S.W / 2, Math.min(8, res.height * 0.3), S.D / 2);
+  sun.target.updateMatrixWorld();
+  if (showSun) aimSun(opts, real, S);
   const rw = site.roadWidth || 6;
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), mat(0xe4ebe4, 1, planes, 1));
+  const span = real ? 280 : 160;
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(span, span), mat(0xe4ebe4, 1, planes, 1));
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(S.W / 2, -0.04, S.D / 2);
   ground.receiveShadow = true;
   content.add(ground);
-  addBox(-8, -0.03, -rw, S.W + 16, 0.04, rw, mat(0x8b939c, 1, planes, 0.9), false);
+  if (!real) addBox(-8, -0.03, -rw, S.W + 16, 0.04, rw, mat(0x8b939c, 1, planes, 0.9), false);
   addBox(0, 0, 0, S.W, 0.03, S.D, mat(0xd7ead6, 1, planes, 1), false);
   outline(0, 0, S.W, S.D, 0x334155, 0.06);
   outline(S.side, S.front, S.W - 2 * S.side, S.D - S.front - S.rear, 0xc2410c, 0.08, true);
-  for (const n of model.context.neighbors) {
-    addBox(n.x, 0, n.y, n.w, n.elev, n.h, mat(0xb7c0c8, 0.28, planes), false);
+  if (!real) {
+    for (const n of model.context.neighbors) {
+      addBox(n.x, 0, n.y, n.w, n.elev, n.h, mat(0xb7c0c8, 0.28, planes), false);
+    }
+  } else {
+    drawReal(opts.surround, S, planes, imageryToken);
+    Object.assign(sun.shadow.camera, { left: -110, right: 110, top: 110, bottom: -110, near: 1, far: 320 });
+    sun.shadow.camera.updateProjectionMatrix();
   }
   if (model.depth > 0) outline(model.excav.x, model.excav.y, model.excav.w, model.excav.h, 0x92400e, 0.05, true);
   for (const pipe of model.pipes) {
@@ -156,7 +167,7 @@ export function render3D(res, site, opts = {}) {
     const top = res.height;
     const target = new THREE.Vector3(S.W / 2, Math.min(top, site.heightLimit || top) * 0.38, S.D / 2);
     controls.target.copy(target);
-    const dist = Math.max(S.W, S.D, top) * 1.85;
+    const dist = Math.max(S.W, S.D, top) * (real ? 3.4 : 1.85);
     camera.position.set(target.x + dist * 0.15, target.y + dist * 0.72, target.z + dist * 0.95);
   }
   controls.update();
@@ -178,6 +189,101 @@ function outline(x, z, w, d, color, y = 0.05, dashed = false) {
   if (dashed) l.computeLineDistances();
   content.add(l);
 }
+function aimSun(opts, real, S) {
+  const hour = opts.sunHour ?? 15;
+  if (real && opts.surround) {
+    const sunPos = solarAzAlt(opts.sunDate || "2026-12-15", hour, opts.surround.lat, opts.surround.lon);
+    if (sunPos && sunPos.altitude > 0.02) {
+      const r = 140;
+      sun.position.set(
+        S.W / 2 + Math.sin(sunPos.azimuth) * Math.cos(sunPos.altitude) * r,
+        Math.sin(sunPos.altitude) * r,
+        S.D / 2 + Math.cos(sunPos.azimuth) * Math.cos(sunPos.altitude) * r,
+      );
+      sun.intensity = 1.55;
+      return;
+    }
+    sun.intensity = 0.2;
+  }
+  const az = ((hour - 12) / 6) * 1.1;
+  sun.position.set(S.W / 2 + Math.sin(az) * 46, 26 + Math.cos((hour - 12) / 7) * 18, S.D / 2 + Math.cos(az) * 38);
+  sun.intensity = 1.55;
+}
+
+function toSite(lon, lat, origin, S) {
+  const east = (lon - origin.lon) * Math.PI / 180 * 6378137 * Math.cos(origin.lat * Math.PI / 180);
+  const north = (lat - origin.lat) * Math.PI / 180 * 6378137;
+  return { x: S.W / 2 + east, z: S.D / 2 + north };
+}
+
+function drawReal(data, S, planes, token) {
+  const origin = { lon: data.lon, lat: data.lat };
+  const line = (ring, color, y) => {
+    if (!ring || ring.length < 2) return;
+    const pts = ring.map(([lon, lat]) => {
+      const p = toSite(lon, lat, origin, S);
+      return new THREE.Vector3(p.x, y, p.z);
+    });
+    content.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color })));
+  };
+  line(data.parcel, 0xc2410c, 0.18);
+  for (const road of data.roads || []) line(road, 0x334155, 0.1);
+  for (const b of data.buildings || []) {
+    if (!b.ring || b.ring.length < 4) continue;
+    if (!(b.height > 0)) { line(b.ring, 0x64748b, 0.22); continue; }
+    const shape = new THREE.Shape();
+    b.ring.forEach(([lon, lat], i) => {
+      const p = toSite(lon, lat, origin, S);
+      if (i === 0) shape.moveTo(p.x, -p.z);
+      else shape.lineTo(p.x, -p.z);
+    });
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: b.height, bevelEnabled: false });
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, mat(0xb7c0c8, 0.9, planes, 0.86));
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    content.add(mesh);
+  }
+  if (data.tiles?.length) loadImagery(data, S, token);
+}
+
+function loadImagery(data, S, token) {
+  const tiles = data.tiles;
+  const images = tiles.map(() => null);
+  let left = tiles.length;
+  const done = () => {
+    left -= 1;
+    if (left > 0 || token !== imageryToken) return;
+    if (images.some((img) => !img)) {
+      const note = document.getElementById("ctxNote");
+      if (note) note.textContent = (note.textContent ? note.textContent + " " : "") + "위성 타일을 이 브라우저에서 깔지 못했습니다. 바닥은 평면으로 둡니다.";
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = 256 * 3;
+    canvas.height = 256 * 3;
+    const g = canvas.getContext("2d");
+    images.forEach((img, i) => g.drawImage(img, tiles[i].col * 256, tiles[i].row * 256));
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const nw = toSite(tiles[0].lon0, tiles[0].lat1, data, S);
+    const se = toSite(tiles[8].lon1, tiles[8].lat0, data, S);
+    const w = se.x - nw.x, d = se.z - nw.z;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(Math.abs(w), Math.abs(d)), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set((nw.x + se.x) / 2, -0.02, (nw.z + se.z) / 2);
+    mesh.receiveShadow = true;
+    content.add(mesh);
+  };
+  tiles.forEach((tile, i) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => { images[i] = img; done(); };
+    img.onerror = () => done();
+    img.src = tile.url;
+  });
+}
+
 function arrowNorth(S, site) {
   const x = S.W + 2.2, z = S.D * 0.2;
   const pts = [new THREE.Vector3(x, 0.2, z), new THREE.Vector3(x, 0.2, z + 3.2)];

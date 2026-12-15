@@ -6,6 +6,7 @@ import { init3D, render3D, snapshot } from "./view3d.js";
 import { lookupVworld } from "./lookup.js";
 import { SIGUNGU, DONGS, REGION_SOURCE } from "./regions.js";
 import { SOURCES, loadParcels, saveParcels, upsertParcels, collect } from "./collect.js";
+import { CONTEXT_SOURCES, loadSurround, mountRoadview } from "./surround.js";
 import { splitCost, civilQuantities, indexFactor } from "./cost.js";
 import { solve, metrics, sensitivity, breakevens, riskFlags, TIMELINE_STEPS, stageLabel, operatingYear } from "./pf.js";
 import { configsFor, blendedAdr, weeklyAdr } from "./pf_adapt.js";
@@ -78,6 +79,10 @@ const state = {
   section: 1,
   sun: true,
   sunHour: 15,
+  sunDate: "2026-12-15",
+  sceneMode: "model",
+  surround: null,
+  contextNote: "",
   showRooms: false,
   isolate: 0,
   parcels: [],
@@ -95,6 +100,8 @@ function loadPreset(id) {
   for (const [k] of FIELDS) state.fields[k] = { ...p[k] };
   state.extra = p.extra || "";
   state.useExampleLand = id === "dangsan" && !(p.landPrice.v > 0);
+  state.surround = null;
+  state.contextNote = "";
 }
 function factor() { return indexFactor(state.costIndex); }
 function siteObj() {
@@ -188,9 +195,51 @@ function schedulePf() {
 function viewOpts(keep) {
   return {
     keepCamera: keep, explode: +state.explode, section: +state.section, sun: state.sun, sunHour: +state.sunHour,
+    sunDate: state.sunDate, sceneMode: state.sceneMode, surround: state.surround,
     showRooms: state.showRooms, isolate: +state.isolate || 0, disciplines: state.disciplines,
     basementDepth: +state.risk.depth || 0,
   };
+}
+function readContextKeys() {
+  const g = (id) => document.getElementById(id);
+  const put = (id, key) => { const v = g(id)?.value.trim(); if (v) localStorage.setItem(key, v); };
+  put("vkey3", "vworldKey");
+  put("vdomain3", "vworldDomain");
+  put("kakaoKey", "kakaoJsKey");
+  put("naverKey", "naverKeyId");
+}
+async function loadContext() {
+  readContextKeys();
+  const address = state.fields.address?.v;
+  state.contextNote = "조회 중…";
+  const note = document.getElementById("ctxNote");
+  if (note) note.textContent = state.contextNote;
+  try {
+    if (!address) throw new Error("주소가 없습니다");
+    state.surround = await loadSurround(address, localStorage.getItem("vworldKey") || "", localStorage.getItem("vworldDomain") || "");
+    state.contextNote = state.surround.message || "";
+  } catch (err) {
+    state.surround = null;
+    state.contextNote = "조회 실패: " + err.message + " 건물과 좌표는 만들지 않았습니다.";
+  }
+  if (state.step === "3d") {
+    const host = $("#view3d");
+    if (host) document.body.appendChild(host);
+    paintPanel();
+    show3d(false);
+    mountRoad();
+  }
+}
+async function mountRoad() {
+  if (state.step !== "3d" || state.sceneMode !== "context") return;
+  const el = document.getElementById("roadHost");
+  if (!el) return;
+  const coord = state.surround?.ok ? { lat: state.surround.lat, lon: state.surround.lon } : null;
+  try {
+    await mountRoadview(el, coord, { kakao: localStorage.getItem("kakaoJsKey") || "", naver: localStorage.getItem("naverKeyId") || "" });
+  } catch (err) {
+    el.textContent = "뷰어를 열지 못했습니다: " + err.message;
+  }
 }
 function show3d(keep) {
   const host = $("#view3d");
@@ -201,9 +250,11 @@ function show3d(keep) {
 
 function paint() {
   paintDash(); paintSteps(); paintFoot();
+  const host = $("#view3d");
+  if (host && host.parentElement !== document.body) document.body.appendChild(host);
   if (state.step === "report") show3d(false);
   paintPanel();
-  if (state.step === "3d") { show3d(!!state.camLock); state.camLock = true; }
+  if (state.step === "3d") { show3d(!!state.camLock); state.camLock = true; mountRoad(); }
 }
 function paintFoot() { $(".foot").textContent = VERSION + " · " + LABEL + " · 공사비·분양가·임대료·금리·설비 배치는 근거가 적힌 것만 출처이고 나머지는 가정입니다."; }
 
@@ -581,15 +632,38 @@ function viewPlan() {
 function view3d() {
   const floors = (cur()?.floors || []).map((f) => '<option value="' + f.level + '"' + (state.isolate == f.level ? " selected" : "") + ">" + esc(f.name) + "</option>").join("");
   const disc = (id, label) => '<label><input type="checkbox" data-disc="' + id + '"' + (state.disciplines[id] ? " checked" : "") + "> " + label + "</label>";
-  return '<h2>3D</h2><p class="lead">층을 끌어 올리고, 단면을 자르고, 해를 켜면 그림자가 납니다. 인접 건물과 도로 맞은편은 위치가 확인되지 않은 맥락입니다. 해의 위치는 시각용 가정이며 일조 계산이 아닙니다.</p>'
+  const ctx = state.sceneMode === "context";
+  const real = ctx && state.surround?.ok;
+  const lead = ctx
+    ? (real
+      ? "계획 모형을 조회된 좌표에 두었습니다. 배치 방향은 동서·남북에 맞춘 가정입니다. 해는 그 위도·경도와 날짜로 계산하며 일조 규제 값이 아닙니다. 바닥은 평면입니다."
+      : "키가 없으면 실건물·위성·도로를 부르지 않습니다. 보이는 인접 블록은 위치 미확인이며 예시 데이터가 아닙니다.")
+    : "단독 모형입니다. 층을 끌어 올리고, 단면을 자르고, 해를 켜면 그림자가 납니다. 이 해의 위치는 시각용 가정이며 일조 계산이 아닙니다.";
+  const srcRows = CONTEXT_SOURCES.map((s) => "<tr><td>" + esc(s.name) + "</td><td class='note'><a href='" + s.url + "' target='_blank' rel='noopener'>출처</a><br>" + esc(s.endpoint) + "</td><td>" + esc(s.key) + "</td><td class='note'>" + esc(s.note) + "</td></tr>").join("");
+  const saved = (k) => localStorage.getItem(k) ? "저장됨" : "본인 키";
+  const roadLinks = real
+    ? '<p><a href="https://map.kakao.com/link/roadview/' + state.surround.lat + "," + state.surround.lon + '" target="_blank" rel="noopener">카카오맵 로드뷰 새 창</a> · <a href="https://map.naver.com/p/search/' + encodeURIComponent(state.fields.address?.v || "") + '" target="_blank" rel="noopener">네이버 지도에서 주소 검색</a></p>'
+    : "";
+  return '<h2>3D</h2><p class="lead">' + LABEL + '. ' + lead + '</p>'
+    + '<div class="row"><button type="button" class="btn' + (state.sceneMode === "model" ? " on" : "") + '" data-act="scene" data-mode="model">단독 모형</button>'
+    + '<button type="button" class="btn' + (ctx ? " on" : "") + '" data-act="scene" data-mode="context">주변 입지</button></div>'
     + '<div class="row"><label>층 간격 <input id="explode" type="range" min="0" max="6" step="0.1" value="' + state.explode + '"></label>'
     + '<label>단면 <input id="section" type="range" min="0.25" max="1" step="0.01" value="' + state.section + '"></label>'
-    + '<label>시각 <input id="sunHour" type="range" min="8" max="17" step="1" value="' + state.sunHour + '"></label>'
+    + (ctx ? '<label>날짜 <input id="sunDate" type="date" value="' + esc(state.sunDate) + '"></label>' : "")
+    + '<label>시각 <input id="sunHour" type="range" min="8" max="17" step="1" value="' + state.sunHour + '"> <span id="sunHourLab">' + state.sunHour + '시</span></label>'
     + '<label><input type="checkbox" id="sun"' + (state.sun ? " checked" : "") + "> 해·그림자</label>"
     + '<label><input type="checkbox" id="rooms"' + (state.showRooms ? " checked" : "") + "> 가구</label>"
     + '<label>층만 <select id="isolate"><option value="0">전체</option>' + floors + "</select></label></div>"
     + '<div class="checks">' + disc("arch", "건축") + disc("mech", "기계") + disc("elec", "전기") + disc("fire", "소방") + disc("civil", "토목") + "</div>"
-    + '<div id="viewSlot"></div><p class="note">한 손가락으로 돌리고, 두 손가락으로 확대합니다. 컴퓨터에서는 드래그와 휠입니다. 빨간 면은 최고높이입니다.</p>';
+    + (ctx ? '<div class="row">브이월드 키 <input id="vkey3" type="password" autocomplete="off" placeholder="' + saved("vworldKey") + '" style="width:160px"> 도메인 <input id="vdomain3" placeholder="' + esc(localStorage.getItem("vworldDomain") || "등록 도메인") + '" style="width:140px">'
+      + ' 카카오 JS 키 <input id="kakaoKey" type="password" autocomplete="off" placeholder="' + saved("kakaoJsKey") + '" style="width:140px">'
+      + ' 네이버 키 <input id="naverKey" type="password" autocomplete="off" placeholder="' + saved("naverKeyId") + '" style="width:140px">'
+      + '<button type="button" class="btn primary" id="loadSurround">주변 불러오기</button></div>'
+      + '<p class="note" id="ctxNote">' + esc(state.contextNote || "키는 이 브라우저에만 저장됩니다.") + "</p>" : "")
+    + '<div class="' + (ctx ? "context-split" : "") + '"><div><div id="viewSlot"></div><p class="note">한 손가락으로 돌리고, 두 손가락으로 확대합니다. 빨간 면은 최고높이입니다. 연두 사각형은 계획에 쓴 직사각형 대지(전면 폭은 가정일 수 있음)입니다.</p></div>'
+    + (ctx ? '<aside class="roadpane"><h3>거리 비교</h3><p class="note">카카오 로드뷰 또는 네이버 거리뷰의 공식 뷰어만 옆에 둡니다. 사진을 내려받거나 저장·자르기·합성하지 않습니다.</p><div class="roadhost" id="roadHost"></div>' + roadLinks + '</aside>' : "")
+    + '</div>'
+    + (ctx ? '<h3>쓰는 자료</h3><table class="t"><tr><th>자료</th><th>주소</th><th>키</th><th>이 화면에서</th></tr>' + srcRows + '</table>' : "");
 }
 
 function viewReport() {
@@ -751,6 +825,7 @@ document.addEventListener("click", (e) => {
   if (!t) return;
   const act = t.dataset.act;
   if (act === "step") { state.step = t.dataset.step; paint(); }
+  if (act === "scene") { state.sceneMode = t.dataset.mode; state.camLock = false; paint(); }
   if (act === "use-parcel") openParcel(t.dataset.id);
   if (act === "drop-parcel") {
     state.parcels = state.parcels.filter((p) => p.id !== t.dataset.id);
@@ -803,6 +878,7 @@ document.addEventListener("change", (e) => {
   else if (t.id === "lyMep") { state.layers.mep = t.checked; paintPanel(); }
   else if (t.id === "lyCiv") { state.layers.civil = t.checked; paintPanel(); }
   else if (t.id === "sun") { state.sun = t.checked; show3d(true); }
+  else if (t.id === "sunDate") { state.sunDate = t.value; show3d(true); }
   else if (t.id === "rooms") { state.showRooms = t.checked; show3d(true); }
   else if (t.id === "isolate") { state.isolate = +t.value; show3d(true); }
   else if (t.id === "lawd") { state.parcelUi.lawd = t.value; state.parcelUi.dong = ""; if (state.step === "list") paintPanel(); }
@@ -833,12 +909,13 @@ document.addEventListener("input", (e) => {
   }
   if (t.id === "explode") { state.explode = +t.value; show3d(true); }
   if (t.id === "section") { state.section = +t.value; show3d(true); }
-  if (t.id === "sunHour") { state.sunHour = +t.value; show3d(true); }
+  if (t.id === "sunHour") { state.sunHour = +t.value; const lab = document.getElementById("sunHourLab"); if (lab) lab.textContent = state.sunHour + "시"; show3d(true); }
 });
 document.addEventListener("click", (e) => {
   const id = e.target.id;
   if (id === "lookupBtn") doLookup();
   if (id === "refreshParcels") refreshParcels();
+  if (id === "loadSurround") loadContext();
   if (id === "dxfBtn") download(toDXF(currentSheet()), fname("dxf"), "application/dxf");
   if (id === "dxfAllBtn") download(toDXF(allFloorsPrimitives(cur(), siteObj(), { basementDepth: +state.risk.depth || 0 })), fname("dxf"), "application/dxf");
   if (id === "svgBtn") download($("#sheet").innerHTML, fname("svg"), "image/svg+xml");
